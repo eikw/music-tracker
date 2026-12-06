@@ -61,6 +61,10 @@ KNOWN_ANDROID_APPS: Final[dict[str, str]] = {
     "tv.plex.labs.plexamp": "Plexamp",
     "com.foobar2000.foobar2000": "foobar2000",
     "com.symfonium.music.player": "Symfonium",
+    "com.qobuz.music": "Qobuz",
+    "com.bandcamp.android": "Bandcamp",
+    "com.maxmpz.audioplayer": "Poweramp",
+    "com.pandora.android": "Pandora",
 }
 
 # Services

@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.core import State
 
 from custom_components.music_tracker.normalizer import (
+    is_last_notification_sensor,
     is_media_session_sensor,
     normalize_state,
 )
@@ -112,4 +113,56 @@ def test_normalize_regular_sensor_returns_none() -> None:
     """A regular sensor without media session attributes returns None."""
     state = State("sensor.living_room_temperature", "21.5", {"unit_of_measurement": "°C"})
     assert is_media_session_sensor(state) is False
+    assert is_last_notification_sensor(state) is False
     assert normalize_state(state) is None
+
+
+def test_normalize_android_last_notification_music_app() -> None:
+    """Android last_notification from a music app normalizes title, artist, album."""
+    state = State(
+        "sensor.pixel_10_pro_xl_last_notification",
+        "Led Zeppelin",
+        {
+            "package": "com.google.android.apps.youtube.music",
+            "android.title": "Black Dog",
+            "android.text": "Led Zeppelin",
+            "android.subText": "Led Zeppelin IV",
+            "category": "transport",
+        },
+    )
+
+    assert is_last_notification_sensor(state) is True
+    result = normalize_state(state)
+    assert result is not None
+    assert result.is_playing is True
+    assert result.title == "Black Dog"
+    assert result.artist == "Led Zeppelin"
+    assert result.album == "Led Zeppelin IV"
+    assert result.source_app == "YouTube Music"
+    assert result.source_id == "com.google.android.apps.youtube.music"
+
+
+def test_normalize_android_last_notification_ignores_chat_and_unknown() -> None:
+    """Non-music notifications (e.g. WhatsApp) return None so active timers stay intact."""
+    whatsapp = State(
+        "sensor.pixel_10_pro_xl_last_notification",
+        "Hey!",
+        {
+            "package": "com.whatsapp",
+            "android.title": "Max",
+            "android.text": "Hey!",
+            "category": "msg",
+        },
+    )
+    assert normalize_state(whatsapp) is None
+
+    unknown_app = State(
+        "sensor.pixel_10_pro_xl_last_notification",
+        "Update ready",
+        {
+            "package": "com.android.vending",
+            "android.title": "App updated",
+            "android.text": "Update ready",
+        },
+    )
+    assert normalize_state(unknown_app) is None

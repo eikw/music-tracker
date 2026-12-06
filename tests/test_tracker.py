@@ -197,3 +197,86 @@ async def test_filters_content_type_and_ignored_sources(hass: HomeAssistant) -> 
     # Strict mode blocks missing content_type on media_player
     tracker.update_config(TrackerConfig(strict_content_type=True))
     assert tracker.should_track(_make_playback(content_type=None)) is False
+
+
+async def test_last_notification_deduplicated_with_media_session(
+    hass: HomeAssistant,
+) -> None:
+    """Notification scrobble and delayed media_session update are deduplicated."""
+    scrobbled: list[NormalizedPlayback] = []
+
+    async def _on_scrobble(playback: NormalizedPlayback, _played_at: datetime) -> None:
+        scrobbled.append(playback)
+
+    tracker = MusicTracker(
+        hass,
+        _on_scrobble,
+        TrackerConfig(min_play_seconds=10, dedup_cooldown_seconds=120),
+    )
+
+    await tracker.handle_playback(
+        _make_playback(
+            entity_id="sensor.pixel_10_pro_xl_last_notification",
+            title="Black Dog",
+            artist="Led Zeppelin",
+            duration_sec=None,
+        )
+    )
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 1
+
+    # Delayed media_session catches up for the same song -> deduplicated
+    await tracker.handle_playback(
+        _make_playback(
+            entity_id="sensor.pixel_10_pro_xl_media_session",
+            title="Black Dog",
+            artist="Led Zeppelin",
+            duration_sec=296.0,
+        )
+    )
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=25))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 1
+
+    tracker.stop()
+
+
+async def test_media_session_stop_cancels_unscrobbled_notification(
+    hass: HomeAssistant,
+) -> None:
+    """If media_session reports stopped before threshold, pending notification timer pauses."""
+    scrobbled: list[NormalizedPlayback] = []
+
+    async def _on_scrobble(playback: NormalizedPlayback, _played_at: datetime) -> None:
+        scrobbled.append(playback)
+
+    tracker = MusicTracker(
+        hass,
+        _on_scrobble,
+        TrackerConfig(min_play_seconds=20, dedup_cooldown_seconds=120),
+    )
+
+    await tracker.handle_playback(
+        _make_playback(
+            entity_id="sensor.pixel_10_pro_xl_last_notification",
+            title="Skipped Song",
+            artist="Artist",
+            duration_sec=None,
+        )
+    )
+    await tracker.handle_playback(
+        _make_playback(
+            entity_id="sensor.pixel_10_pro_xl_media_session",
+            is_playing=False,
+            state_raw="stopped",
+            title=None,
+            artist=None,
+        )
+    )
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=25))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 0
+
+    tracker.stop()

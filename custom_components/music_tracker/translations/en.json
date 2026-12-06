@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Set up Music Tracker",
-        "description": "Select the media players and Android media session sensors to monitor.",
+        "description": "Select the media players and Android Companion App sensors to monitor. For smartphones, select both sensor.*_media_session and sensor.*_last_notification so track changes are captured immediately and deduplicated automatically.",
         "data": {
           "entities": "Monitored entities",
           "min_play_seconds": "Minimum play time (seconds)",
@@ -16,7 +16,7 @@
       },
       "reconfigure": {
         "title": "Reconfigure Music Tracker",
-        "description": "Update monitored entities and scrobble rules.",
+        "description": "Update monitored entities and scrobble rules. For smartphones, selecting both *_media_session and *_last_notification improves tracking accuracy.",
         "data": {
           "entities": "Monitored entities",
           "min_play_seconds": "Minimum play time (seconds)",
@@ -41,6 +41,7 @@
     "step": {
       "init": {
         "title": "Music Tracker options",
+        "description": "Adjust monitored entities and scrobble rules. For smartphones, select both *_media_session and *_last_notification.",
         "data": {
           "entities": "Monitored entities",
           "min_play_seconds": "Minimum play time (seconds)",

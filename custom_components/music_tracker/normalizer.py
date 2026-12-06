@@ -56,6 +56,14 @@ def is_media_session_sensor(state: State) -> bool:
     )
 
 
+def is_last_notification_sensor(state: State) -> bool:
+    """Return True if a sensor state looks like an Android Last Notification sensor."""
+    if state.domain != "sensor":
+        return False
+    attrs = state.attributes
+    return "package" in attrs and ("android.title" in attrs or "android.text" in attrs)
+
+
 def _normalize_media_player(state: State) -> NormalizedPlayback:
     """Normalize a media_player entity state."""
     attrs = state.attributes
@@ -173,6 +181,40 @@ def _normalize_media_session(state: State) -> NormalizedPlayback:
     )
 
 
+def _normalize_last_notification(state: State) -> NormalizedPlayback | None:
+    """Normalize an Android Companion App last_notification sensor state."""
+    attrs = state.attributes
+    pkg = _clean_str(attrs.get("package"))
+    if not pkg:
+        return None
+
+    category = _clean_str(attrs.get("category"))
+    category_lower = category.lower() if category else None
+    if category_lower is not None and category_lower != "transport":
+        return None
+
+    if category_lower != "transport" and pkg not in KNOWN_ANDROID_APPS:
+        return None
+
+    title = _clean_str(attrs.get("android.title"))
+    if not title:
+        return None
+
+    return NormalizedPlayback(
+        entity_id=state.entity_id,
+        is_playing=True,
+        state_raw="playing",
+        title=title,
+        artist=_clean_str(attrs.get("android.text")),
+        album=_clean_str(attrs.get("android.subText")),
+        duration_sec=None,
+        position_sec=None,
+        content_type="music",
+        source_app=KNOWN_ANDROID_APPS.get(pkg, pkg),
+        source_id=pkg,
+    )
+
+
 def normalize_state(state: State | None) -> NormalizedPlayback | None:
     """Normalize a Home Assistant State object into a NormalizedPlayback instance."""
     if state is None:
@@ -183,5 +225,8 @@ def normalize_state(state: State | None) -> NormalizedPlayback | None:
 
     if state.domain == "sensor" and is_media_session_sensor(state):
         return _normalize_media_session(state)
+
+    if state.domain == "sensor" and is_last_notification_sensor(state):
+        return _normalize_last_notification(state)
 
     return None

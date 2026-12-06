@@ -6,8 +6,9 @@
 
 ## Funktionen
 
-- **Einheitliche Erfassung (`media_player` & Android `sensor.*_media_session`):**
-  - Unterstützt klassische `media_player`-Entitäten (Chromecast, Music Assistant, Desktop-Player) sowie Android-Companion-App-Sensoren (`sensor.*_media_session`) inkl. automatischer Umrechnung von Millisekunden in Sekunden und Paketnamen-Mapping (z. B. `com.google.android.apps.youtube.music` → `YouTube Music`).
+- **Einheitliche Erfassung (`media_player`, Android `sensor.*_media_session` & `sensor.*_last_notification`):**
+  - Unterstützt klassische `media_player`-Entitäten (Chromecast, Music Assistant, Desktop-Player) sowie Android-Companion-App-Sensoren (`sensor.*_media_session` und `sensor.*_last_notification`).
+  - `last_notification` liefert sofortige Songwechsel vom Smartphone (gefiltert auf Musik-Apps bzw. `transport`-Kategorie, damit z. B. WhatsApp-Nachrichten ignoriert werden) und wird automatisch mit dem verzögerten `media_session`-Sensor dedupliziert.
 - **Intelligentes Scrobbling & Deduplizierung:**
   - Konfigurierbare Mindestspielzeit (Standard: `30 s`, bei kurzen Tracks automatisch 50 % der Dauer, mindestens `5 s`).
   - Pause/Resume wird abgefangen, ohne denselben Song doppelt zu zählen.
@@ -121,6 +122,6 @@ content: |
 
 ## Troubleshooting
 
-- **Keine Daten vom Smartphone:** Prüfe in der Android Companion App, ob der Sensor *Media Session* aktiviert ist und als `sensor.<gerät>_media_session` in Home Assistant ankommt.
+- **Keine oder verzögerte Daten vom Smartphone:** Aktiviere in der Android Companion App sowohl **Media Session** (`sensor.<gerät>_media_session`) als auch **Last Notification** (`sensor.<gerät>_last_notification`, idealerweise mit Allow-List für deine Musik-Apps) und wähle beide Entitäten in Music Tracker aus. `last_notification` erfasst Songwechsel sofort, während `media_session` Pause/Stop abfängt und über die Deduplizierung zusammengeführt wird.
 - **Desktop-Player fehlt in Statistiken:** Stelle sicher, dass *Strikter Musik-Filter* deaktiviert ist (`false`), da viele Desktop-Player kein `media_content_type` setzen.
 - **Diagnose-Export:** Über **Geräte & Dienste** → **Music Tracker** → **Diagnose herunterladen** erhältst du eine Übersicht zu Konfiguration, Datenbankgröße und Play-Anzahl.

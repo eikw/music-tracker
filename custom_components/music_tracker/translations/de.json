@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Music Tracker einrichten",
-        "description": "Wähle die Media-Player und Android-Media-Session-Sensoren aus, die überwacht werden sollen.",
+        "description": "Wähle die zu überwachenden Media-Player und Companion-App-Sensoren aus. Für Smartphones sollten sowohl sensor.*_media_session als auch sensor.*_last_notification ausgewählt werden, damit Songwechsel sofort erkannt und automatisch dedupliziert werden.",
         "data": {
           "entities": "Überwachte Entitäten",
           "min_play_seconds": "Mindestspielzeit (Sekunden)",
@@ -16,7 +16,7 @@
       },
       "reconfigure": {
         "title": "Music Tracker neu konfigurieren",
-        "description": "Überwachte Entitäten und Scrobble-Regeln anpassen.",
+        "description": "Überwachte Entitäten und Scrobble-Regeln anpassen. Für Smartphones empfiehlt sich die Kombination aus *_media_session und *_last_notification.",
         "data": {
           "entities": "Überwachte Entitäten",
           "min_play_seconds": "Mindestspielzeit (Sekunden)",
@@ -41,6 +41,7 @@
     "step": {
       "init": {
         "title": "Music Tracker Optionen",
+        "description": "Überwachte Entitäten und Scrobble-Regeln anpassen. Für Smartphones empfiehlt sich die Kombination aus *_media_session und *_last_notification.",
         "data": {
           "entities": "Überwachte Entitäten",
           "min_play_seconds": "Mindestspielzeit (Sekunden)",

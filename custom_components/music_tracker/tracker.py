@@ -204,21 +204,31 @@ class MusicTracker:
         self._recent_scrobbles[session.track_key] = now_mono
         await self.on_scrobble(session.playback, datetime.now(UTC))
 
+    def _pause_or_stop_session(self, entity_id: str, state_raw: str) -> None:
+        """Pause or schedule reset for an entity session."""
+        existing = self._sessions.get(entity_id)
+        if existing is None:
+            return
+        self._accumulate_elapsed(existing)
+        if existing.timer_cancel is not None:
+            existing.timer_cancel()
+            existing.timer_cancel = None
+
+        if state_raw != "paused":
+            self._schedule_reset_timer(entity_id, existing)
+
     async def handle_playback(self, playback: NormalizedPlayback) -> None:
         """Process a normalized playback state update."""
         entity_id = playback.entity_id
         existing = self._sessions.get(entity_id)
 
         if not playback.is_playing:
-            if existing is None:
-                return
-            self._accumulate_elapsed(existing)
-            if existing.timer_cancel is not None:
-                existing.timer_cancel()
-                existing.timer_cancel = None
-
-            if playback.state_raw != "paused":
-                self._schedule_reset_timer(entity_id, existing)
+            self._pause_or_stop_session(entity_id, playback.state_raw)
+            if entity_id.endswith("_media_session"):
+                paired_notif = f"{entity_id.removesuffix('_media_session')}_last_notification"
+                notif_session = self._sessions.get(paired_notif)
+                if notif_session is not None and not notif_session.scrobbled:
+                    self._pause_or_stop_session(paired_notif, playback.state_raw)
             return
 
         if not self.should_track(playback) or not playback.title:
