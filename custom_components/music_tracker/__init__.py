@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -18,7 +18,18 @@ from homeassistant.exceptions import (
     HomeAssistantError,
     ServiceValidationError,
 )
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import (
+    area_registry as ar,
+)
+from homeassistant.helpers import (
+    config_validation as cv,
+)
+from homeassistant.helpers import (
+    device_registry as dr,
+)
+from homeassistant.helpers import (
+    entity_registry as er,
+)
 from homeassistant.helpers.event import (
     EventStateChangedData,
     async_track_state_change_event,
@@ -178,6 +189,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 "top_tracks": stats.top_tracks,
                 "top_albums": stats.top_albums,
                 "top_devices": stats.top_devices,
+                "top_areas": stats.top_areas,
             },
         )
 
@@ -233,6 +245,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 entity_id=f"manual:{source_name}",
                 source_app=source_name,
                 is_manual=True,
+                device_name=source_name,
             )
             await runtime.coordinator.async_request_refresh()
         except Exception as err:
@@ -258,6 +271,41 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
+def _resolve_device_and_area(
+    hass: HomeAssistant, entity_id: str
+) -> tuple[str | None, str | None]:
+    """Resolve friendly device name and area name for a Home Assistant entity."""
+    ent_reg = er.async_get(hass)
+    dev_reg = dr.async_get(hass)
+    area_reg = ar.async_get(hass)
+
+    ent_entry = ent_reg.async_get(entity_id)
+    device_name: str | None = None
+    area_id: str | None = None
+
+    if ent_entry is not None:
+        area_id = ent_entry.area_id
+        if ent_entry.device_id is not None:
+            device = dev_reg.async_get(ent_entry.device_id)
+            if device is not None:
+                device_name = device.name_by_user or device.name
+                if area_id is None:
+                    area_id = device.area_id
+
+    if device_name is None:
+        state = hass.states.get(entity_id)
+        if state is not None and state.name:
+            device_name = state.name
+
+    area_name: str | None = None
+    if area_id is not None:
+        area = area_reg.async_get_area(area_id)
+        if area is not None:
+            area_name = area.name
+
+    return device_name, area_name
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: MusicTrackerConfigEntry) -> bool:
     """Set up Music Tracker from a config entry."""
     db_path = Path(hass.config.path(DB_FILENAME))
@@ -274,6 +322,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: MusicTrackerConfigEntry)
     async def _on_scrobble(playback: NormalizedPlayback, played_at: datetime) -> None:
         if not playback.title:
             return
+        target_entity = playback.active_child_entity_id or playback.entity_id
+        device_name, area_name = _resolve_device_and_area(hass, target_entity)
         await database.async_record_play(
             played_at=played_at,
             title=playback.title,
@@ -283,10 +333,38 @@ async def async_setup_entry(hass: HomeAssistant, entry: MusicTrackerConfigEntry)
             entity_id=playback.entity_id,
             source_app=playback.source_app,
             is_manual=False,
+            device_name=device_name,
+            area_name=area_name,
+            content_id=playback.content_id,
         )
         await coordinator.async_request_refresh()
 
-    tracker = MusicTracker(hass, _on_scrobble, _build_tracker_config(entry))
+    async def _on_duplicate(playback: NormalizedPlayback, played_at: datetime) -> None:
+        if not playback.title:
+            return
+        target_entity = playback.active_child_entity_id or playback.entity_id
+        device_name, area_name = _resolve_device_and_area(hass, target_entity)
+        cooldown_sec = _build_tracker_config(entry).dedup_cooldown_seconds
+        since_utc = played_at - timedelta(seconds=max(cooldown_sec, 60))
+        enriched = await database.async_enrich_recent_play(
+            title=playback.title,
+            artist=playback.artist,
+            album=playback.album,
+            duration_sec=playback.duration_sec,
+            content_id=playback.content_id,
+            device_name=device_name,
+            area_name=area_name,
+            since_utc=since_utc,
+        )
+        if enriched:
+            await coordinator.async_request_refresh()
+
+    tracker = MusicTracker(
+        hass,
+        _on_scrobble,
+        _build_tracker_config(entry),
+        on_duplicate=_on_duplicate,
+    )
 
     entry.runtime_data = MusicTrackerRuntimeData(
         database=database,

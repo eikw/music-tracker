@@ -72,6 +72,7 @@ SENSOR_DESCRIPTIONS: tuple[MusicTrackerSensorDescription, ...] = (
             "top_tracks": data.week.top_tracks,
             "top_albums": data.week.top_albums,
             "top_devices": data.week.top_devices,
+            "top_areas": data.week.top_areas,
         },
     ),
     MusicTrackerSensorDescription(
@@ -86,6 +87,7 @@ SENSOR_DESCRIPTIONS: tuple[MusicTrackerSensorDescription, ...] = (
             "top_tracks": data.month.top_tracks,
             "top_albums": data.month.top_albums,
             "top_devices": data.month.top_devices,
+            "top_areas": data.month.top_areas,
         },
     ),
     MusicTrackerSensorDescription(
@@ -99,6 +101,8 @@ SENSOR_DESCRIPTIONS: tuple[MusicTrackerSensorDescription, ...] = (
                 "album": data.last_played.album,
                 "duration_sec": data.last_played.duration_sec,
                 "entity_id": data.last_played.entity_id,
+                "device_name": data.last_played.device_name,
+                "area_name": data.last_played.area_name,
                 "source_app": data.last_played.source_app,
                 "played_at": data.last_played.played_at,
                 "is_manual": data.last_played.is_manual,

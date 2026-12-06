@@ -523,3 +523,617 @@ if (!window.customCards.some((card) => card.type === CARD_TAG)) {
     description: "Manuelle Song- und Album-Erfassung mit Autocomplete (z. B. für Plattenspieler).",
   });
 }
+
+
+const STATS_CARD_TAG = "music-tracker-stats-card";
+const STATS_EDITOR_TAG = "music-tracker-stats-card-editor";
+
+const PERIOD_LABELS = {
+  today: "Heute",
+  week: "Woche",
+  month: "Monat",
+  year: "Jahr",
+  all: "Gesamt",
+};
+
+function formatMinutes(totalMinutes) {
+  const mins = Math.round(Number(totalMinutes) || 0);
+  if (mins < 60) return `${mins} min`;
+  const hours = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hours} h ${rem} min` : `${hours} h`;
+}
+
+class MusicTrackerStatsCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = {
+      title: "Musik-Statistiken",
+      period: "month",
+      limit: 5,
+      show_period_selector: true,
+      show_artists: true,
+      show_tracks: true,
+      show_albums: true,
+      show_devices: true,
+      show_areas: true,
+    };
+    this._activePeriod = "month";
+    this._hass = null;
+    this._stats = null;
+    this._loading = false;
+    this._lastTriggerKey = null;
+    this._rendered = false;
+  }
+
+  static getStubConfig() {
+    return {
+      title: "Musik-Statistiken",
+      period: "month",
+      limit: 5,
+      show_period_selector: true,
+      show_artists: true,
+      show_tracks: true,
+      show_albums: true,
+      show_devices: true,
+      show_areas: true,
+    };
+  }
+
+  static getConfigElement() {
+    return document.createElement(STATS_EDITOR_TAG);
+  }
+
+  setConfig(config) {
+    const validPeriods = Object.keys(PERIOD_LABELS);
+    const period = validPeriods.includes(config?.period) ? config.period : "month";
+    const rawLimit = Number(config?.limit);
+    const limit = Number.isFinite(rawLimit) ? Math.min(25, Math.max(1, Math.round(rawLimit))) : 5;
+
+    this._config = {
+      title: config?.title ?? "Musik-Statistiken",
+      period,
+      limit,
+      show_period_selector: config?.show_period_selector !== false,
+      show_artists: config?.show_artists !== false,
+      show_tracks: config?.show_tracks !== false,
+      show_albums: config?.show_albums !== false,
+      show_devices: config?.show_devices !== false,
+      show_areas: config?.show_areas !== false,
+    };
+    this._activePeriod = period;
+    this._render();
+    this._updateHeader();
+    if (this._hass) {
+      this._fetchStats();
+    }
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!hass) return;
+
+    const todayState = hass.states["sensor.music_tracker_plays_today"]?.state ?? "";
+    const lastState = hass.states["sensor.music_tracker_last_played"]?.state ?? "";
+    const triggerKey = `${todayState}|${lastState}`;
+
+    if (this._lastTriggerKey !== triggerKey) {
+      this._lastTriggerKey = triggerKey;
+      this._fetchStats();
+    }
+  }
+
+  getCardSize() {
+    return 6;
+  }
+
+  async _fetchStats() {
+    if (!this._hass || this._loading) return;
+    this._loading = true;
+    try {
+      const res = await this._hass.callWS({
+        type: "music_tracker/statistics",
+        period: this._activePeriod,
+        limit: this._config.limit,
+      });
+      this._stats = res;
+      this._renderStats();
+    } catch (err) {
+      console.warn("Music Tracker stats fetch failed:", err);
+    } finally {
+      this._loading = false;
+    }
+  }
+
+  _updateHeader() {
+    const titleEl = this.shadowRoot?.getElementById("stats-title");
+    if (titleEl) {
+      titleEl.textContent = this._config.title;
+    }
+
+    const tabsEl = this.shadowRoot?.getElementById("period-tabs");
+    if (tabsEl) {
+      tabsEl.style.display = this._config.show_period_selector ? "flex" : "none";
+      for (const btn of tabsEl.querySelectorAll("button")) {
+        btn.classList.toggle("active", btn.dataset.period === this._activePeriod);
+      }
+    }
+  }
+
+  _buildRankedSection(title, items, labelFn, subLabelFn) {
+    if (!items || items.length === 0) return null;
+    const maxPlays = Math.max(...items.map((item) => item.plays || 0), 1);
+
+    const section = document.createElement("div");
+    section.className = "section";
+
+    const heading = document.createElement("h3");
+    heading.className = "section-title";
+    heading.textContent = title;
+    section.appendChild(heading);
+
+    const list = document.createElement("div");
+    list.className = "ranked-list";
+
+    items.forEach((item, index) => {
+      const row = document.createElement("div");
+      row.className = "ranked-item";
+
+      const rowTop = document.createElement("div");
+      rowTop.className = "ranked-top";
+
+      const labelWrap = document.createElement("span");
+      labelWrap.className = "ranked-label";
+      const rankSpan = document.createElement("span");
+      rankSpan.className = "rank";
+      rankSpan.textContent = `${index + 1}.`;
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "name";
+      nameSpan.textContent = labelFn(item);
+      labelWrap.appendChild(rankSpan);
+      labelWrap.appendChild(nameSpan);
+
+      if (subLabelFn) {
+        const subText = subLabelFn(item);
+        if (subText) {
+          const subSpan = document.createElement("span");
+          subSpan.className = "sub";
+          subSpan.textContent = subText;
+          labelWrap.appendChild(subSpan);
+        }
+      }
+
+      const countSpan = document.createElement("span");
+      countSpan.className = "count";
+      countSpan.textContent = `${item.plays}`;
+
+      rowTop.appendChild(labelWrap);
+      rowTop.appendChild(countSpan);
+
+      const barBg = document.createElement("div");
+      barBg.className = "bar-bg";
+      const barFill = document.createElement("div");
+      barFill.className = "bar-fill";
+      barFill.style.width = `${Math.max(4, Math.round(((item.plays || 0) / maxPlays) * 100))}%`;
+      barBg.appendChild(barFill);
+
+      row.appendChild(rowTop);
+      row.appendChild(barBg);
+      list.appendChild(row);
+    });
+
+    section.appendChild(list);
+    return section;
+  }
+
+  _renderStats() {
+    this._updateHeader();
+    const body = this.shadowRoot?.getElementById("stats-body");
+    if (!body || !this._stats) return;
+
+    const fragment = document.createDocumentFragment();
+
+    const kpis = document.createElement("div");
+    kpis.className = "kpis";
+
+    const playsBox = document.createElement("div");
+    playsBox.className = "kpi";
+    const playsVal = document.createElement("div");
+    playsVal.className = "kpi-value";
+    playsVal.textContent = String(this._stats.play_count ?? 0);
+    const playsLbl = document.createElement("div");
+    playsLbl.className = "kpi-label";
+    playsLbl.textContent = `Songs (${PERIOD_LABELS[this._activePeriod] || this._activePeriod})`;
+    playsBox.appendChild(playsVal);
+    playsBox.appendChild(playsLbl);
+
+    const minsBox = document.createElement("div");
+    minsBox.className = "kpi";
+    const minsVal = document.createElement("div");
+    minsVal.className = "kpi-value";
+    minsVal.textContent = formatMinutes(this._stats.total_minutes);
+    const minsLbl = document.createElement("div");
+    minsLbl.className = "kpi-label";
+    minsLbl.textContent = "Hörzeit";
+    minsBox.appendChild(minsVal);
+    minsBox.appendChild(minsLbl);
+
+    kpis.appendChild(playsBox);
+    kpis.appendChild(minsBox);
+    fragment.appendChild(kpis);
+
+    if ((this._stats.play_count ?? 0) === 0) {
+      const empty = document.createElement("p");
+      empty.className = "empty";
+      empty.textContent = "Für diesen Zeitraum liegen noch keine Einträge vor.";
+      fragment.appendChild(empty);
+      body.replaceChildren(fragment);
+      return;
+    }
+
+    const sections = [];
+    if (this._config.show_artists) {
+      sections.push(
+        this._buildRankedSection(
+          "Top-Künstler",
+          this._stats.top_artists,
+          (i) => i.artist,
+          (i) => (i.minutes ? `(${formatMinutes(i.minutes)})` : null)
+        )
+      );
+    }
+    if (this._config.show_tracks) {
+      sections.push(
+        this._buildRankedSection(
+          "Top-Songs",
+          this._stats.top_tracks,
+          (i) => i.title,
+          (i) => (i.artist ? `· ${i.artist}` : null)
+        )
+      );
+    }
+    if (this._config.show_albums) {
+      sections.push(
+        this._buildRankedSection(
+          "Top-Alben",
+          this._stats.top_albums,
+          (i) => i.album,
+          (i) => (i.artist ? `· ${i.artist}` : null)
+        )
+      );
+    }
+    if (this._config.show_devices) {
+      sections.push(
+        this._buildRankedSection(
+          "Top-Geräte",
+          this._stats.top_devices,
+          (i) => i.device || i.entity_id,
+          null
+        )
+      );
+    }
+    if (this._config.show_areas) {
+      sections.push(
+        this._buildRankedSection(
+          "Top-Räume",
+          this._stats.top_areas,
+          (i) => i.area,
+          null
+        )
+      );
+    }
+
+    const grid = document.createElement("div");
+    grid.className = "sections-grid";
+    for (const sec of sections) {
+      if (sec) grid.appendChild(sec);
+    }
+    fragment.appendChild(grid);
+    body.replaceChildren(fragment);
+  }
+
+  _render() {
+    if (this._rendered) return;
+    this._rendered = true;
+
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host {
+          display: block;
+        }
+        ha-card {
+          padding: 16px;
+        }
+        .header {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          margin-bottom: 14px;
+        }
+        .title {
+          font-size: 1.15rem;
+          font-weight: 600;
+          color: var(--primary-text-color);
+          margin: 0;
+        }
+        .tabs {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+        .tabs button {
+          padding: 4px 10px;
+          border-radius: 999px;
+          border: 1px solid var(--divider-color, rgba(127, 127, 127, 0.35));
+          background: transparent;
+          color: var(--secondary-text-color);
+          font-size: 0.78rem;
+          font-family: inherit;
+          cursor: pointer;
+        }
+        .tabs button.active {
+          background: var(--primary-color);
+          border-color: var(--primary-color);
+          color: var(--text-primary-color, #fff);
+          font-weight: 600;
+        }
+        .kpis {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 10px;
+          margin-bottom: 14px;
+        }
+        .kpi {
+          padding: 10px 12px;
+          border-radius: 10px;
+          background: var(--secondary-background-color, rgba(127, 127, 127, 0.08));
+        }
+        .kpi-value {
+          font-size: 1.35rem;
+          font-weight: 700;
+          color: var(--primary-text-color);
+        }
+        .kpi-label {
+          font-size: 0.78rem;
+          color: var(--secondary-text-color);
+          margin-top: 2px;
+        }
+        .sections-grid {
+          display: grid;
+          gap: 14px;
+        }
+        .section-title {
+          margin: 0 0 8px 0;
+          font-size: 0.85rem;
+          font-weight: 600;
+          text-transform: uppercase;
+          letter-spacing: 0.04em;
+          color: var(--secondary-text-color);
+        }
+        .ranked-list {
+          display: grid;
+          gap: 7px;
+        }
+        .ranked-top {
+          display: flex;
+          align-items: baseline;
+          justify-content: space-between;
+          gap: 8px;
+          font-size: 0.88rem;
+          margin-bottom: 3px;
+        }
+        .ranked-label {
+          display: flex;
+          align-items: baseline;
+          gap: 5px;
+          min-width: 0;
+          overflow: hidden;
+        }
+        .rank {
+          color: var(--secondary-text-color);
+          font-size: 0.8rem;
+          flex-shrink: 0;
+        }
+        .name {
+          color: var(--primary-text-color);
+          font-weight: 500;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .sub {
+          color: var(--secondary-text-color);
+          font-size: 0.8rem;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .count {
+          color: var(--primary-text-color);
+          font-weight: 600;
+          font-size: 0.85rem;
+          flex-shrink: 0;
+        }
+        .bar-bg {
+          height: 5px;
+          border-radius: 999px;
+          background: var(--divider-color, rgba(127, 127, 127, 0.2));
+          overflow: hidden;
+        }
+        .bar-fill {
+          height: 100%;
+          border-radius: 999px;
+          background: var(--primary-color);
+        }
+        .empty {
+          margin: 8px 0 0 0;
+          font-size: 0.88rem;
+          color: var(--secondary-text-color);
+        }
+      </style>
+      <ha-card>
+        <div class="header">
+          <h2 id="stats-title" class="title"></h2>
+          <div id="period-tabs" class="tabs">
+            ${Object.entries(PERIOD_LABELS)
+              .map(
+                ([key, label]) =>
+                  `<button type="button" data-period="${key}">${label}</button>`
+              )
+              .join("")}
+          </div>
+        </div>
+        <div id="stats-body"></div>
+      </ha-card>
+    `;
+
+    this.shadowRoot.getElementById("period-tabs")?.addEventListener("click", (e) => {
+      const btn = e.target?.closest?.("button[data-period]");
+      if (!btn) return;
+      const period = btn.dataset.period;
+      if (period && period !== this._activePeriod) {
+        this._activePeriod = period;
+        this._updateHeader();
+        this._fetchStats();
+      }
+    });
+
+    this._updateHeader();
+  }
+}
+
+class MusicTrackerStatsCardEditor extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = {};
+    this._rendered = false;
+  }
+
+  setConfig(config) {
+    this._config = { ...config };
+    this._render();
+    this._syncInputs();
+  }
+
+  _syncInputs() {
+    const get = (id) => this.shadowRoot?.getElementById(id);
+    if (get("ed-title")) get("ed-title").value = this._config.title ?? "Musik-Statistiken";
+    if (get("ed-period")) get("ed-period").value = this._config.period ?? "month";
+    if (get("ed-limit")) get("ed-limit").value = String(this._config.limit ?? 5);
+    if (get("ed-selector")) get("ed-selector").checked = this._config.show_period_selector !== false;
+    if (get("ed-artists")) get("ed-artists").checked = this._config.show_artists !== false;
+    if (get("ed-tracks")) get("ed-tracks").checked = this._config.show_tracks !== false;
+    if (get("ed-albums")) get("ed-albums").checked = this._config.show_albums !== false;
+    if (get("ed-devices")) get("ed-devices").checked = this._config.show_devices !== false;
+    if (get("ed-areas")) get("ed-areas").checked = this._config.show_areas !== false;
+  }
+
+  _emitChange() {
+    const get = (id) => this.shadowRoot?.getElementById(id);
+    const rawLimit = Number(get("ed-limit")?.value);
+    const limit = Number.isFinite(rawLimit) ? Math.min(25, Math.max(1, Math.round(rawLimit))) : 5;
+
+    const newConfig = {
+      ...this._config,
+      title: get("ed-title")?.value ?? "Musik-Statistiken",
+      period: get("ed-period")?.value ?? "month",
+      limit,
+      show_period_selector: Boolean(get("ed-selector")?.checked),
+      show_artists: Boolean(get("ed-artists")?.checked),
+      show_tracks: Boolean(get("ed-tracks")?.checked),
+      show_albums: Boolean(get("ed-albums")?.checked),
+      show_devices: Boolean(get("ed-devices")?.checked),
+      show_areas: Boolean(get("ed-areas")?.checked),
+    };
+    this.dispatchEvent(
+      new CustomEvent("config-changed", {
+        detail: { config: newConfig },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  _render() {
+    if (this._rendered) return;
+    this._rendered = true;
+    this.shadowRoot.innerHTML = `
+      <style>
+        .editor {
+          display: grid;
+          gap: 10px;
+          padding: 8px 0;
+        }
+        label {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+          font-size: 0.85rem;
+        }
+        label.inline {
+          flex-direction: row;
+          align-items: center;
+          gap: 8px;
+        }
+        input[type="text"],
+        input[type="number"],
+        select {
+          padding: 8px;
+          border-radius: 6px;
+          border: 1px solid var(--divider-color, #ccc);
+          background: var(--card-background-color, transparent);
+          color: var(--primary-text-color);
+        }
+      </style>
+      <div class="editor">
+        <label>
+          Kartentitel
+          <input id="ed-title" type="text" />
+        </label>
+        <label>
+          Standard-Zeitraum
+          <select id="ed-period">
+            <option value="today">Heute</option>
+            <option value="week">Woche</option>
+            <option value="month">Monat</option>
+            <option value="year">Jahr</option>
+            <option value="all">Gesamt</option>
+          </select>
+        </label>
+        <label>
+          Einträge pro Top-Liste (1–25)
+          <input id="ed-limit" type="number" min="1" max="25" />
+        </label>
+        <label class="inline"><input id="ed-selector" type="checkbox" /> Zeitraum-Umschalter anzeigen</label>
+        <label class="inline"><input id="ed-artists" type="checkbox" /> Top-Künstler anzeigen</label>
+        <label class="inline"><input id="ed-tracks" type="checkbox" /> Top-Songs anzeigen</label>
+        <label class="inline"><input id="ed-albums" type="checkbox" /> Top-Alben anzeigen</label>
+        <label class="inline"><input id="ed-devices" type="checkbox" /> Top-Geräte anzeigen</label>
+        <label class="inline"><input id="ed-areas" type="checkbox" /> Top-Räume anzeigen</label>
+      </div>
+    `;
+    this.shadowRoot.querySelectorAll("input, select").forEach((el) => {
+      const eventName = el.type === "checkbox" || el.tagName === "SELECT" ? "change" : "input";
+      el.addEventListener(eventName, () => this._emitChange());
+    });
+  }
+}
+
+if (!customElements.get(STATS_CARD_TAG)) {
+  customElements.define(STATS_CARD_TAG, MusicTrackerStatsCard);
+}
+if (!customElements.get(STATS_EDITOR_TAG)) {
+  customElements.define(STATS_EDITOR_TAG, MusicTrackerStatsCardEditor);
+}
+
+if (!window.customCards.some((card) => card.type === STATS_CARD_TAG)) {
+  window.customCards.push({
+    type: STATS_CARD_TAG,
+    name: "Music Tracker Statistiken",
+    description: "Konfigurierbare Statistik-Karte für verschiedene Zeiträume (Top-Künstler, Songs, Alben, Geräte & Räume).",
+  });
+}

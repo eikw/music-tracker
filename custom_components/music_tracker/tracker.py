@@ -65,6 +65,7 @@ class MusicTracker:
     hass: HomeAssistant
     on_scrobble: ScrobbleCallback
     config: TrackerConfig = field(default_factory=TrackerConfig)
+    on_duplicate: ScrobbleCallback | None = None
     _sessions: dict[str, _EntitySession] = field(default_factory=dict, init=False)
     _recent_scrobbles: dict[tuple[str, str], float] = field(
         default_factory=dict, init=False
@@ -199,6 +200,8 @@ class MusicTracker:
                 session.playback.title,
                 entity_id,
             )
+            if self.on_duplicate is not None:
+                await self.on_duplicate(session.playback, datetime.now(UTC))
             return
 
         self._recent_scrobbles[session.track_key] = now_mono

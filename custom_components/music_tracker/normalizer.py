@@ -26,6 +26,8 @@ class NormalizedPlayback:
     content_type: str | None
     source_app: str | None
     source_id: str | None = None
+    content_id: str | None = None
+    active_child_entity_id: str | None = None
 
 
 _PLACEHOLDER_STRINGS: frozenset[str] = frozenset(
@@ -95,6 +97,8 @@ def _normalize_media_player(state: State) -> NormalizedPlayback:
         content_type=content_type.lower() if content_type else None,
         source_app=source_raw,
         source_id=source_id,
+        content_id=_clean_str(attrs.get("media_content_id")),
+        active_child_entity_id=_clean_str(attrs.get("active_child")),
     )
 
 

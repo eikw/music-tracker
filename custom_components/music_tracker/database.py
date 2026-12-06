@@ -26,6 +26,8 @@ class LastPlayedTrack:
     entity_id: str
     source_app: str | None
     is_manual: bool
+    device_name: str | None = None
+    area_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +41,7 @@ class PeriodStatistics:
     top_tracks: list[dict[str, Any]]
     top_albums: list[dict[str, Any]]
     top_devices: list[dict[str, Any]]
+    top_areas: list[dict[str, Any]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,15 +111,34 @@ class MusicTrackerDatabase:
                 duration_sec REAL,
                 entity_id TEXT NOT NULL,
                 source_app TEXT,
-                is_manual INTEGER NOT NULL DEFAULT 0
+                is_manual INTEGER NOT NULL DEFAULT 0,
+                device_name TEXT,
+                area_name TEXT,
+                content_id TEXT
             );
             """
         )
+        # Migrate existing tables created before device_name / area_name / content_id
+        async with conn.execute("PRAGMA table_info(plays);") as cursor:
+            existing_cols = {str(row["name"]) async for row in cursor}
+        for col_name, col_type in (
+            ("device_name", "TEXT"),
+            ("area_name", "TEXT"),
+            ("content_id", "TEXT"),
+        ):
+            if col_name not in existing_cols:
+                await conn.execute(
+                    f"ALTER TABLE plays ADD COLUMN {col_name} {col_type};"
+                )
+
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_plays_played_at ON plays(played_at);"
         )
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_plays_artist_title ON plays(artist, title);"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_plays_device_name ON plays(device_name);"
         )
         await conn.execute(
             """
@@ -148,6 +170,9 @@ class MusicTrackerDatabase:
         entity_id: str,
         source_app: str | None,
         is_manual: bool = False,
+        device_name: str | None = None,
+        area_name: str | None = None,
+        content_id: str | None = None,
     ) -> int:
         """Insert a single play event and return its row ID."""
         conn = self._require_conn()
@@ -159,9 +184,10 @@ class MusicTrackerDatabase:
         cursor = await conn.execute(
             """
             INSERT INTO plays (
-                played_at, title, artist, album, duration_sec, entity_id, source_app, is_manual
+                played_at, title, artist, album, duration_sec,
+                entity_id, source_app, is_manual, device_name, area_name, content_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 played_at_utc.isoformat(),
@@ -172,17 +198,96 @@ class MusicTrackerDatabase:
                 entity_id,
                 source_app,
                 1 if is_manual else 0,
+                device_name,
+                area_name,
+                content_id,
             ),
         )
         await conn.commit()
         return int(cursor.lastrowid or 0)
+
+    async def async_enrich_recent_play(
+        self,
+        *,
+        title: str,
+        artist: str | None,
+        album: str | None,
+        duration_sec: float | None,
+        content_id: str | None,
+        device_name: str | None,
+        area_name: str | None,
+        since_utc: datetime,
+    ) -> bool:
+        """Fill missing metadata on a recently scrobbled matching track."""
+        if not any(
+            val is not None
+            for val in (album, duration_sec, content_id, device_name, area_name)
+        ):
+            return False
+
+        conn = self._require_conn()
+        since_iso = (
+            since_utc.replace(tzinfo=UTC)
+            if since_utc.tzinfo is None
+            else since_utc.astimezone(UTC)
+        ).isoformat()
+
+        async with conn.execute(
+            """
+            SELECT id, duration_sec, album, content_id, device_name, area_name
+            FROM plays
+            WHERE LOWER(TRIM(COALESCE(artist, ''))) = ?
+              AND LOWER(TRIM(title)) = ?
+              AND played_at >= ?
+            ORDER BY played_at DESC, id DESC
+            LIMIT 1
+            """,
+            ((artist or "").strip().lower(), title.strip().lower(), since_iso),
+        ) as cursor:
+            row = await cursor.fetchone()
+
+        if row is None:
+            return False
+
+        needs_update = (
+            (row["duration_sec"] is None and duration_sec is not None)
+            or (not row["album"] and album is not None)
+            or (not row["content_id"] and content_id is not None)
+            or (not row["device_name"] and device_name is not None)
+            or (not row["area_name"] and area_name is not None)
+        )
+        if not needs_update:
+            return False
+
+        await conn.execute(
+            """
+            UPDATE plays
+            SET duration_sec = COALESCE(duration_sec, ?),
+                album = COALESCE(NULLIF(album, ''), ?),
+                content_id = COALESCE(NULLIF(content_id, ''), ?),
+                device_name = COALESCE(NULLIF(device_name, ''), ?),
+                area_name = COALESCE(NULLIF(area_name, ''), ?)
+            WHERE id = ?
+            """,
+            (
+                duration_sec,
+                album,
+                content_id,
+                device_name,
+                area_name,
+                int(row["id"]),
+            ),
+        )
+        await conn.commit()
+        return True
 
     async def async_get_last_played(self) -> LastPlayedTrack | None:
         """Return the most recently played track or None if empty."""
         conn = self._require_conn()
         async with conn.execute(
             """
-            SELECT played_at, title, artist, album, duration_sec, entity_id, source_app, is_manual
+            SELECT played_at, title, artist, album, duration_sec,
+                   entity_id, source_app, is_manual, device_name, area_name
             FROM plays
             ORDER BY played_at DESC, id DESC
             LIMIT 1
@@ -202,6 +307,8 @@ class MusicTrackerDatabase:
             entity_id=str(row["entity_id"]),
             source_app=row["source_app"],
             is_manual=bool(row["is_manual"]),
+            device_name=row["device_name"],
+            area_name=row["area_name"],
         )
 
     async def async_get_period_statistics(
@@ -289,18 +396,37 @@ class MusicTrackerDatabase:
 
         async with conn.execute(
             f"""
-            SELECT entity_id, COUNT(*) AS plays
+            SELECT COALESCE(NULLIF(device_name, ''), entity_id) AS device, COUNT(*) AS plays
             FROM plays
             {where_clause}
-            GROUP BY entity_id
-            ORDER BY plays DESC, entity_id ASC
+            GROUP BY device
+            ORDER BY plays DESC, device ASC
             LIMIT ?
             """,
             (*base_params, limit),
         ) as cursor:
             top_devices = [
                 {
-                    "entity_id": row["entity_id"],
+                    "device": row["device"],
+                    "plays": int(row["plays"]),
+                }
+                async for row in cursor
+            ]
+
+        async with conn.execute(
+            f"""
+            SELECT area_name, COUNT(*) AS plays
+            FROM plays
+            {and_prefix} area_name IS NOT NULL AND area_name != ''
+            GROUP BY area_name
+            ORDER BY plays DESC, area_name ASC
+            LIMIT ?
+            """,
+            (*base_params, limit),
+        ) as cursor:
+            top_areas = [
+                {
+                    "area": row["area_name"],
                     "plays": int(row["plays"]),
                 }
                 async for row in cursor
@@ -314,6 +440,7 @@ class MusicTrackerDatabase:
             top_tracks=top_tracks,
             top_albums=top_albums,
             top_devices=top_devices,
+            top_areas=top_areas,
         )
 
     async def async_get_catalog(self, artist: str | None = None) -> CatalogData:

@@ -106,6 +106,23 @@ default_source: Plattenspieler
 keep_artist: true
 ```
 
+### Statistik-Karte (`custom:music-tracker-stats-card`)
+
+Zeigt Songs, Hörzeit und Top-Listen (Künstler, Songs, Alben, Geräte & Räume) mit optionalem Zeitraum-Umschalter (`today`, `week`, `month`, `year`, `all`):
+
+```yaml
+type: custom:music-tracker-stats-card
+title: Musik-Statistiken
+period: month
+limit: 5
+show_period_selector: true
+show_artists: true
+show_tracks: true
+show_albums: true
+show_devices: true
+show_areas: true
+```
+
 ### Top-Listen (Markdown-Karte)
 
 ```yaml

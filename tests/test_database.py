@@ -24,16 +24,29 @@ async def test_database_record_and_statistics(tmp_path: Path) -> None:
     # Wednesday 2026-12-09 14:00:00+01:00
     now_local = datetime(2026, 12, 9, 14, 0, 0, tzinfo=berlin)
 
-    # Play 1: today
+    # Play 1: today (via last_notification without duration, then enriched by media_session)
     await db.async_record_play(
         played_at=now_local - timedelta(hours=1),
         title="Time",
         artist="Pink Floyd",
+        album=None,
+        duration_sec=None,
+        entity_id="sensor.pixel_10_pro_xl_last_notification",
+        source_app="YouTube Music",
+        device_name="Pixel 10 Pro XL",
+        area_name="Unterwegs",
+    )
+    enriched = await db.async_enrich_recent_play(
+        title="Time",
+        artist="Pink Floyd",
         album="The Dark Side of the Moon",
         duration_sec=420.0,
-        entity_id="media_player.living_room",
-        source_app="Spotify",
+        content_id="ytm:time",
+        device_name="Pixel 10 Pro XL",
+        area_name="Unterwegs",
+        since_utc=now_local - timedelta(hours=2),
     )
+    assert enriched is True
     # Play 2: earlier this week (Monday)
     await db.async_record_play(
         played_at=now_local - timedelta(days=2),
@@ -44,8 +57,10 @@ async def test_database_record_and_statistics(tmp_path: Path) -> None:
         entity_id="manual:Plattenspieler",
         source_app="Plattenspieler",
         is_manual=True,
+        device_name="Plattenspieler",
+        area_name="Wohnzimmer",
     )
-    # Play 3: last month
+    # Play 3: last month on the same Pixel device via media_session
     await db.async_record_play(
         played_at=datetime(2026, 11, 20, 18, 0, 0, tzinfo=berlin),
         title="Hysteria",
@@ -54,6 +69,8 @@ async def test_database_record_and_statistics(tmp_path: Path) -> None:
         duration_sec=227.0,
         entity_id="sensor.pixel_10_pro_xl_media_session",
         source_app="YouTube Music",
+        device_name="Pixel 10 Pro XL",
+        area_name="Büro",
     )
 
     today_stats = await db.async_get_period_statistics("today", now_local)
@@ -69,11 +86,15 @@ async def test_database_record_and_statistics(tmp_path: Path) -> None:
     assert all_stats.play_count == 3
     assert len(all_stats.top_artists) == 2
     assert all_stats.top_artists[0]["artist"] == "Pink Floyd"
+    assert all_stats.top_devices[0] == {"device": "Pixel 10 Pro XL", "plays": 2}
+    assert len(all_stats.top_areas) == 3
 
     last = await db.async_get_last_played()
     assert last is not None
     assert last.title == "Time"
     assert last.artist == "Pink Floyd"
+    assert last.device_name == "Pixel 10 Pro XL"
+    assert last.area_name == "Unterwegs"
     assert last.is_manual is False
 
     catalog_all = await db.async_get_catalog()

@@ -119,6 +119,15 @@ async def test_setup_services_sensors_and_unload(
     assert ws_msg["result"]["albums"] == ["Wish You Were Here"]
     assert ws_msg["result"]["tracks"][0]["title"] == "Wish You Were Here"
 
+    # Query statistics via WebSocket
+    await client.send_json(
+        {"id": 2, "type": "music_tracker/statistics", "period": "all", "limit": 5}
+    )
+    stats_msg = await client.receive_json()
+    assert stats_msg["success"] is True
+    assert stats_msg["result"]["play_count"] == 1
+    assert stats_msg["result"]["top_devices"][0]["device"] == "Plattenspieler"
+
     # Diagnostics
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert diag["database"]["total_plays"] == 1
