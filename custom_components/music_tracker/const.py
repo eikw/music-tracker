@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "music_tracker"
 NAME: Final = "Music Tracker"
-VERSION: Final = "0.1.1"
+VERSION: Final = "0.1.2"
 
 DB_FILENAME: Final = "music_tracker.db"
 

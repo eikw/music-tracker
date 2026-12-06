@@ -28,12 +28,19 @@ class NormalizedPlayback:
     source_id: str | None = None
 
 
+_PLACEHOLDER_STRINGS: frozenset[str] = frozenset(
+    {"null", "none", "unknown", "unavailable", "<unknown>"}
+)
+
+
 def _clean_str(value: Any) -> str | None:
-    """Return a stripped non-empty string or None."""
+    """Return a stripped non-empty string or None, ignoring sentinel placeholders."""
     if value is None:
         return None
     text = str(value).strip()
-    return text if text else None
+    if not text or text.lower() in _PLACEHOLDER_STRINGS:
+        return None
+    return text
 
 
 def _to_float(value: Any) -> float | None:

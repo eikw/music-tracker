@@ -166,3 +166,33 @@ def test_normalize_android_last_notification_ignores_chat_and_unknown() -> None:
         },
     )
     assert normalize_state(unknown_app) is None
+
+
+def test_normalize_ignores_null_and_unknown_placeholder_strings() -> None:
+    """Literal 'null' or 'unknown' strings from Android are treated as None."""
+    session_state = State(
+        "sensor.pixel_10_pro_xl_media_session",
+        "Playing",
+        {
+            "playback_state_com.google.android.apps.youtube.music": "Playing",
+            "title_com.google.android.apps.youtube.music": "null",
+            "artist_com.google.android.apps.youtube.music": "null",
+            "album_com.google.android.apps.youtube.music": "unknown",
+        },
+    )
+    result = normalize_state(session_state)
+    assert result is not None
+    assert result.title is None
+    assert result.artist is None
+    assert result.album is None
+
+    notif_state = State(
+        "sensor.pixel_10_pro_xl_last_notification",
+        "null",
+        {
+            "package": "com.google.android.apps.youtube.music",
+            "android.title": "null",
+            "android.text": "null",
+        },
+    )
+    assert normalize_state(notif_state) is None

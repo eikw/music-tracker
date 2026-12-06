@@ -118,6 +118,16 @@ class MusicTrackerDatabase:
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_plays_artist_title ON plays(artist, title);"
         )
+        await conn.execute(
+            """
+            DELETE FROM plays
+            WHERE LOWER(TRIM(title)) IN ('null', 'none', 'unknown', 'unavailable', '<unknown>')
+              AND (
+                artist IS NULL
+                OR LOWER(TRIM(artist)) IN ('', 'null', 'none', 'unknown', 'unavailable', '<unknown>')
+              );
+            """
+        )
         await conn.commit()
         self._conn = conn
 
