@@ -1,0 +1,115 @@
+"""Unit tests for the state normalizer."""
+
+from __future__ import annotations
+
+from homeassistant.core import State
+
+from custom_components.music_tracker.normalizer import (
+    is_media_session_sensor,
+    normalize_state,
+)
+
+
+def test_normalize_media_player_desktop_without_content_type() -> None:
+    """Desktop media_player without media_content_type is normalized properly."""
+    state = State(
+        "media_player.buro_desktop_medien",
+        "playing",
+        {
+            "media_title": "Bohemian Rhapsody",
+            "media_artist": "Queen",
+            "media_album_name": "A Night at the Opera",
+            "media_duration": 354,
+            "media_position": 42,
+            "app_name": "Spotify",
+        },
+    )
+
+    result = normalize_state(state)
+    assert result is not None
+    assert result.entity_id == "media_player.buro_desktop_medien"
+    assert result.is_playing is True
+    assert result.state_raw == "playing"
+    assert result.title == "Bohemian Rhapsody"
+    assert result.artist == "Queen"
+    assert result.album == "A Night at the Opera"
+    assert result.duration_sec == 354.0
+    assert result.position_sec == 42.0
+    assert result.content_type is None
+    assert result.source_app == "Spotify"
+
+
+def test_normalize_media_player_paused() -> None:
+    """Paused media_player sets is_playing=False and state_raw='paused'."""
+    state = State(
+        "media_player.living_room",
+        "paused",
+        {
+            "media_title": "Time",
+            "media_artist": "Pink Floyd",
+            "media_content_type": "music",
+        },
+    )
+
+    result = normalize_state(state)
+    assert result is not None
+    assert result.is_playing is False
+    assert result.state_raw == "paused"
+    assert result.content_type == "music"
+
+
+def test_normalize_android_media_session_playing() -> None:
+    """Android media_session sensor converts ms to sec and maps package name."""
+    state = State(
+        "sensor.pixel_10_pro_xl_media_session",
+        "Playing",
+        {
+            "total_media_session_count": 2,
+            "playback_state_com.google.android.youtube": "Paused",
+            "title_com.google.android.youtube": "Some Video",
+            "playback_state_com.google.android.apps.youtube.music": "Playing",
+            "title_com.google.android.apps.youtube.music": "Stairway to Heaven",
+            "artist_com.google.android.apps.youtube.music": "Led Zeppelin",
+            "album_com.google.android.apps.youtube.music": "Led Zeppelin IV",
+            "duration_com.google.android.apps.youtube.music": 214784,
+            "playback_position_com.google.android.apps.youtube.music": 15000,
+        },
+    )
+
+    assert is_media_session_sensor(state) is True
+    result = normalize_state(state)
+    assert result is not None
+    assert result.is_playing is True
+    assert result.state_raw == "playing"
+    assert result.title == "Stairway to Heaven"
+    assert result.artist == "Led Zeppelin"
+    assert result.album == "Led Zeppelin IV"
+    assert result.duration_sec == 214.784
+    assert result.position_sec == 15.0
+    assert result.source_app == "YouTube Music"
+    assert result.source_id == "com.google.android.apps.youtube.music"
+
+
+def test_normalize_android_media_session_stopped() -> None:
+    """Stopped Android media_session sensor returns is_playing=False."""
+    state = State(
+        "sensor.pixel_10_pro_xl_media_session",
+        "Stopped",
+        {
+            "total_media_session_count": 0,
+            "playback_state_com.spotify.music": "Stopped",
+            "title_com.spotify.music": "Old Song",
+        },
+    )
+
+    result = normalize_state(state)
+    assert result is not None
+    assert result.is_playing is False
+    assert result.title is None
+
+
+def test_normalize_regular_sensor_returns_none() -> None:
+    """A regular sensor without media session attributes returns None."""
+    state = State("sensor.living_room_temperature", "21.5", {"unit_of_measurement": "°C"})
+    assert is_media_session_sensor(state) is False
+    assert normalize_state(state) is None

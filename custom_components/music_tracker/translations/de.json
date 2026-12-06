@@ -1,0 +1,138 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Music Tracker einrichten",
+        "description": "Wähle die Media-Player und Android-Media-Session-Sensoren aus, die überwacht werden sollen.",
+        "data": {
+          "entities": "Überwachte Entitäten",
+          "min_play_seconds": "Mindestspielzeit (Sekunden)",
+          "dedup_cooldown_seconds": "Duplikat-Cooldown über Geräte hinweg (Sekunden)",
+          "only_music": "Nur Musik (Video, TV, Filme ausfiltern)",
+          "strict_content_type": "Strikter Musik-Filter (media_content_type = music erzwingen)",
+          "require_artist": "Künstler erforderlich",
+          "ignored_sources": "Ignorierte Apps / Quellen"
+        }
+      },
+      "reconfigure": {
+        "title": "Music Tracker neu konfigurieren",
+        "description": "Überwachte Entitäten und Scrobble-Regeln anpassen.",
+        "data": {
+          "entities": "Überwachte Entitäten",
+          "min_play_seconds": "Mindestspielzeit (Sekunden)",
+          "dedup_cooldown_seconds": "Duplikat-Cooldown über Geräte hinweg (Sekunden)",
+          "only_music": "Nur Musik (Video, TV, Filme ausfiltern)",
+          "strict_content_type": "Strikter Musik-Filter (media_content_type = music erzwingen)",
+          "require_artist": "Künstler erforderlich",
+          "ignored_sources": "Ignorierte Apps / Quellen"
+        }
+      }
+    },
+    "error": {
+      "no_entities": "Bitte wähle mindestens einen Media-Player oder Media-Session-Sensor aus.",
+      "invalid_entity": "Es werden nur media_player- und sensor-Entitäten unterstützt."
+    },
+    "abort": {
+      "already_configured": "Music Tracker ist bereits eingerichtet.",
+      "reconfigure_successful": "Neukonfiguration erfolgreich."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Music Tracker Optionen",
+        "data": {
+          "entities": "Überwachte Entitäten",
+          "min_play_seconds": "Mindestspielzeit (Sekunden)",
+          "dedup_cooldown_seconds": "Duplikat-Cooldown über Geräte hinweg (Sekunden)",
+          "only_music": "Nur Musik (Video, TV, Filme ausfiltern)",
+          "strict_content_type": "Strikter Musik-Filter (media_content_type = music erzwingen)",
+          "require_artist": "Künstler erforderlich",
+          "ignored_sources": "Ignorierte Apps / Quellen"
+        }
+      }
+    },
+    "error": {
+      "no_entities": "Bitte wähle mindestens einen Media-Player oder Media-Session-Sensor aus."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "plays_today": {
+        "name": "Songs heute"
+      },
+      "plays_week": {
+        "name": "Songs diese Woche"
+      },
+      "plays_month": {
+        "name": "Songs diesen Monat"
+      },
+      "last_played": {
+        "name": "Zuletzt gespielt"
+      }
+    }
+  },
+  "services": {
+    "get_statistics": {
+      "name": "Statistiken abrufen",
+      "description": "Fragt Wiedergabe-Statistiken und Top-Listen aus der Music-Tracker-Datenbank ab.",
+      "fields": {
+        "period": {
+          "name": "Zeitraum",
+          "description": "Kalendarischer Zeitraum für die Auswertung."
+        },
+        "limit": {
+          "name": "Limit",
+          "description": "Maximale Anzahl der Top-Einträge."
+        }
+      }
+    },
+    "log_play": {
+      "name": "Wiedergabe manuell erfassen",
+      "description": "Erfasst manuell einen gespielten Song oder ein Album (z. B. vom Plattenspieler).",
+      "fields": {
+        "title": {
+          "name": "Titel",
+          "description": "Songtitel oder z. B. Albumname."
+        },
+        "artist": {
+          "name": "Interpret",
+          "description": "Name des Interpreten."
+        },
+        "album": {
+          "name": "Album",
+          "description": "Name des Albums."
+        },
+        "duration_sec": {
+          "name": "Dauer (Sekunden)",
+          "description": "Spieldauer in Sekunden für die Hörzeit-Statistik."
+        },
+        "source_name": {
+          "name": "Quelle",
+          "description": "Name der Wiedergabequelle (z. B. Plattenspieler)."
+        },
+        "played_at": {
+          "name": "Gespielt am",
+          "description": "Optionaler Zeitstempel zum Nachtragen."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "Music Tracker ist aktuell nicht geladen."
+    },
+    "invalid_period": {
+      "message": "Ungültiger Zeitraum: {period}."
+    },
+    "missing_title": {
+      "message": "Für die Erfassung ist ein nicht-leerer Titel erforderlich."
+    },
+    "invalid_played_at": {
+      "message": "Der angegebene Zeitstempel konnte nicht geparst werden."
+    },
+    "database_error": {
+      "message": "Beim Zugriff auf die Music-Tracker-Datenbank ist ein Fehler aufgetreten."
+    }
+  }
+}

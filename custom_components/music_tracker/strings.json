@@ -1,0 +1,138 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up Music Tracker",
+        "description": "Select the media players and Android media session sensors to monitor.",
+        "data": {
+          "entities": "Monitored entities",
+          "min_play_seconds": "Minimum play time (seconds)",
+          "dedup_cooldown_seconds": "Cross-device deduplication cooldown (seconds)",
+          "only_music": "Only music (ignore video, TV, movies)",
+          "strict_content_type": "Strict music filter (require media_content_type = music)",
+          "require_artist": "Require artist metadata",
+          "ignored_sources": "Ignored apps / sources"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Music Tracker",
+        "description": "Update monitored entities and scrobble rules.",
+        "data": {
+          "entities": "Monitored entities",
+          "min_play_seconds": "Minimum play time (seconds)",
+          "dedup_cooldown_seconds": "Cross-device deduplication cooldown (seconds)",
+          "only_music": "Only music (ignore video, TV, movies)",
+          "strict_content_type": "Strict music filter (require media_content_type = music)",
+          "require_artist": "Require artist metadata",
+          "ignored_sources": "Ignored apps / sources"
+        }
+      }
+    },
+    "error": {
+      "no_entities": "Please select at least one media player or media session sensor.",
+      "invalid_entity": "Only media_player and sensor entities are supported."
+    },
+    "abort": {
+      "already_configured": "Music Tracker is already configured.",
+      "reconfigure_successful": "Reconfiguration was successful."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Music Tracker options",
+        "data": {
+          "entities": "Monitored entities",
+          "min_play_seconds": "Minimum play time (seconds)",
+          "dedup_cooldown_seconds": "Cross-device deduplication cooldown (seconds)",
+          "only_music": "Only music (ignore video, TV, movies)",
+          "strict_content_type": "Strict music filter (require media_content_type = music)",
+          "require_artist": "Require artist metadata",
+          "ignored_sources": "Ignored apps / sources"
+        }
+      }
+    },
+    "error": {
+      "no_entities": "Please select at least one media player or media session sensor."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "plays_today": {
+        "name": "Plays today"
+      },
+      "plays_week": {
+        "name": "Plays this week"
+      },
+      "plays_month": {
+        "name": "Plays this month"
+      },
+      "last_played": {
+        "name": "Last played"
+      }
+    }
+  },
+  "services": {
+    "get_statistics": {
+      "name": "Get statistics",
+      "description": "Query playback statistics and top lists from the Music Tracker database.",
+      "fields": {
+        "period": {
+          "name": "Period",
+          "description": "Calendar time range to aggregate."
+        },
+        "limit": {
+          "name": "Limit",
+          "description": "Maximum number of top items to return."
+        }
+      }
+    },
+    "log_play": {
+      "name": "Log manual play",
+      "description": "Manually log a played song or album (e.g. from a turntable).",
+      "fields": {
+        "title": {
+          "name": "Title",
+          "description": "Track title or album label."
+        },
+        "artist": {
+          "name": "Artist",
+          "description": "Artist name."
+        },
+        "album": {
+          "name": "Album",
+          "description": "Album name."
+        },
+        "duration_sec": {
+          "name": "Duration (seconds)",
+          "description": "Track duration in seconds for listening time statistics."
+        },
+        "source_name": {
+          "name": "Source",
+          "description": "Playback source label (e.g. Plattenspieler)."
+        },
+        "played_at": {
+          "name": "Played at",
+          "description": "Optional timestamp for backdating plays."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "Music Tracker is not currently loaded."
+    },
+    "invalid_period": {
+      "message": "Invalid statistics period: {period}."
+    },
+    "missing_title": {
+      "message": "A non-empty title is required to log a play."
+    },
+    "invalid_played_at": {
+      "message": "The provided played_at timestamp could not be parsed."
+    },
+    "database_error": {
+      "message": "An unexpected error occurred while accessing the Music Tracker database."
+    }
+  }
+}

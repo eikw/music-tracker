@@ -1,0 +1,199 @@
+"""Unit tests for the MusicTracker scrobble and deduplication logic."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
+
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+from custom_components.music_tracker.normalizer import NormalizedPlayback
+from custom_components.music_tracker.tracker import MusicTracker, TrackerConfig
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
+
+
+def _make_playback(
+    entity_id: str = "media_player.living_room",
+    *,
+    is_playing: bool = True,
+    state_raw: str = "playing",
+    title: str | None = "Money",
+    artist: str | None = "Pink Floyd",
+    album: str | None = "The Dark Side of the Moon",
+    duration_sec: float | None = 382.0,
+    content_type: str | None = "music",
+    source_app: str | None = "Spotify",
+    source_id: str | None = "com.spotify.music",
+) -> NormalizedPlayback:
+    """Create a NormalizedPlayback instance for testing."""
+    return NormalizedPlayback(
+        entity_id=entity_id,
+        is_playing=is_playing,
+        state_raw=state_raw,
+        title=title,
+        artist=artist,
+        album=album,
+        duration_sec=duration_sec,
+        position_sec=0.0,
+        content_type=content_type,
+        source_app=source_app,
+        source_id=source_id,
+    )
+
+
+async def test_scrobble_after_min_play_seconds(hass: HomeAssistant) -> None:
+    """Track is scrobbled only after min_play_seconds of continuous playback."""
+    scrobbled: list[NormalizedPlayback] = []
+
+    async def _on_scrobble(playback: NormalizedPlayback, _played_at: datetime) -> None:
+        scrobbled.append(playback)
+
+    tracker = MusicTracker(
+        hass,
+        _on_scrobble,
+        TrackerConfig(min_play_seconds=30),
+    )
+
+    await tracker.handle_playback(_make_playback())
+    assert len(scrobbled) == 0
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=29))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 0
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 1
+    assert scrobbled[0].title == "Money"
+
+    tracker.stop()
+
+
+async def test_short_track_threshold(hass: HomeAssistant) -> None:
+    """Short tracks scrobble at 50% of duration (minimum 5s)."""
+    scrobbled: list[NormalizedPlayback] = []
+
+    async def _on_scrobble(playback: NormalizedPlayback, _played_at: datetime) -> None:
+        scrobbled.append(playback)
+
+    tracker = MusicTracker(hass, _on_scrobble, TrackerConfig(min_play_seconds=30))
+
+    # 40s track -> 20s threshold
+    await tracker.handle_playback(_make_playback(duration_sec=40.0))
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=21))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 1
+
+    tracker.stop()
+
+
+async def test_pause_resume_does_not_double_scrobble(hass: HomeAssistant) -> None:
+    """Pausing and resuming the same track does not trigger a second scrobble."""
+    scrobbled: list[NormalizedPlayback] = []
+
+    async def _on_scrobble(playback: NormalizedPlayback, _played_at: datetime) -> None:
+        scrobbled.append(playback)
+
+    tracker = MusicTracker(
+        hass,
+        _on_scrobble,
+        TrackerConfig(min_play_seconds=10, dedup_cooldown_seconds=0),
+    )
+
+    await tracker.handle_playback(_make_playback())
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 1
+
+    # Pause and resume
+    await tracker.handle_playback(_make_playback(is_playing=False, state_raw="paused"))
+    await tracker.handle_playback(_make_playback(is_playing=True, state_raw="playing"))
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=25))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 1
+
+    tracker.stop()
+
+
+async def test_cross_device_deduplication(hass: HomeAssistant) -> None:
+    """Same track on another entity within cooldown is deduplicated."""
+    scrobbled: list[NormalizedPlayback] = []
+
+    async def _on_scrobble(playback: NormalizedPlayback, _played_at: datetime) -> None:
+        scrobbled.append(playback)
+
+    tracker = MusicTracker(
+        hass,
+        _on_scrobble,
+        TrackerConfig(min_play_seconds=5, dedup_cooldown_seconds=120),
+    )
+
+    await tracker.handle_playback(
+        _make_playback(entity_id="sensor.pixel_10_pro_xl_media_session")
+    )
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 1
+
+    # Cast to Chromecast right after
+    await tracker.handle_playback(
+        _make_playback(entity_id="media_player.chromecast_living_room")
+    )
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=12))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 1
+
+    tracker.stop()
+
+
+async def test_filters_content_type_and_ignored_sources(hass: HomeAssistant) -> None:
+    """Filters allow missing content_type by default, block video and ignored apps."""
+    async def _noop(_p: NormalizedPlayback, _d: datetime) -> None:
+        return None
+
+    tracker = MusicTracker(
+        hass,
+        _noop,
+        TrackerConfig(
+            only_music=True,
+            strict_content_type=False,
+            require_artist=True,
+            ignored_sources=("com.google.android.youtube", "chromium"),
+        ),
+    )
+
+    # Desktop player without content_type is allowed
+    assert tracker.should_track(_make_playback(content_type=None)) is True
+
+    # Video content_type is blocked
+    assert tracker.should_track(_make_playback(content_type="video")) is False
+
+    # Missing artist is blocked when require_artist=True
+    assert tracker.should_track(_make_playback(artist=None)) is False
+
+    # Ignored package is blocked, YouTube Music is NOT blocked
+    assert (
+        tracker.should_track(
+            _make_playback(
+                source_app="com.google.android.youtube",
+                source_id="com.google.android.youtube",
+            )
+        )
+        is False
+    )
+    assert (
+        tracker.should_track(
+            _make_playback(
+                source_app="YouTube Music",
+                source_id="com.google.android.apps.youtube.music",
+            )
+        )
+        is True
+    )
+
+    # Strict mode blocks missing content_type on media_player
+    tracker.update_config(TrackerConfig(strict_content_type=True))
+    assert tracker.should_track(_make_playback(content_type=None)) is False

@@ -1,0 +1,53 @@
+get_statistics:
+  fields:
+    period:
+      required: false
+      default: "month"
+      selector:
+        select:
+          options:
+            - "today"
+            - "week"
+            - "month"
+            - "year"
+            - "all"
+    limit:
+      required: false
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 50
+          mode: box
+
+log_play:
+  fields:
+    title:
+      required: true
+      selector:
+        text:
+    artist:
+      required: false
+      selector:
+        text:
+    album:
+      required: false
+      selector:
+        text:
+    duration_sec:
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 14400
+          unit_of_measurement: "s"
+          mode: box
+    source_name:
+      required: false
+      default: "Plattenspieler"
+      selector:
+        text:
+    played_at:
+      required: false
+      selector:
+        datetime:
