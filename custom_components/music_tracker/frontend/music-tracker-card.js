@@ -1289,6 +1289,7 @@ class MusicTrackerLogCard extends HTMLElement {
     }
 
     const artistVal = formEl.querySelector('[data-field="artist"]')?.value.trim() || null;
+    const featuredVal = formEl.querySelector('[data-field="featured"]')?.value.trim() || null;
     const albumVal = formEl.querySelector('[data-field="album"]')?.value.trim() || null;
     const durationRaw = formEl.querySelector('[data-field="duration"]')?.value.trim() || "";
     const durationSec = durationRaw ? parseDurationToSeconds(durationRaw) : null;
@@ -1315,6 +1316,7 @@ class MusicTrackerLogCard extends HTMLElement {
         play_id: playId,
         title: titleVal,
         artist: artistVal,
+        featured: featuredVal,
         album: albumVal,
         duration_sec: durationSec,
         source_app: sourceVal,
@@ -1376,7 +1378,8 @@ class MusicTrackerLogCard extends HTMLElement {
     const grid = document.createElement("div");
     grid.className = "edit-grid";
     grid.appendChild(mkInput("Titel *", "title", entry.title));
-    grid.appendChild(mkInput("Interpret", "artist", entry.artist || ""));
+    grid.appendChild(mkInput("Interpret", "artist", entry.primary_artist ?? entry.artist ?? ""));
+    grid.appendChild(mkInput("Feature / Gast", "featured", entry.featured || "", "text", "z. B. Apache 207"));
     grid.appendChild(mkInput("Album", "album", entry.album || ""));
     grid.appendChild(
       mkInput("Dauer (mm:ss oder s)", "duration", formatSeconds(entry.duration_sec), "text", "z. B. 3:45")

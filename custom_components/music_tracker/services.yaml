@@ -30,6 +30,10 @@ log_play:
       required: false
       selector:
         text:
+    featured:
+      required: false
+      selector:
+        text:
     album:
       required: false
       selector:
@@ -65,6 +69,10 @@ update_play:
       selector:
         text:
     artist:
+      required: false
+      selector:
+        text:
+    featured:
       required: false
       selector:
         text:

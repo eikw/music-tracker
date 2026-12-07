@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
 import aiosqlite
@@ -13,6 +14,15 @@ from .normalizer import split_artists
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+class _Unset(Enum):
+    """Sentinel for omitted optional update arguments."""
+
+    TOKEN = auto()
+
+
+_UNSET = _Unset.TOKEN
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +40,8 @@ class PlayEntry:
     is_manual: bool
     device_name: str | None = None
     area_name: str | None = None
+    primary_artist: str | None = None
+    featured: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,10 +221,27 @@ class MusicTrackerDatabase:
         play_id: int,
         artist: str | None,
         title: str,
+        *,
+        featured_override: str | None | _Unset = _UNSET,
     ) -> None:
         """Replace play_artists rows for a single play entry."""
         await conn.execute("DELETE FROM play_artists WHERE play_id = ?", (play_id,))
-        entries = split_artists(artist, title)
+        if featured_override is _UNSET:
+            entries = split_artists(artist, title)
+        else:
+            entries = []
+            seen_lower: set[str] = set()
+            for name, role in split_artists(artist, None):
+                key = name.lower()
+                if key not in seen_lower:
+                    seen_lower.add(key)
+                    entries.append((name, role))
+            if featured_override:
+                for name, _role in split_artists(featured_override, None):
+                    key = name.lower()
+                    if key not in seen_lower:
+                        seen_lower.add(key)
+                        entries.append((name, "featured"))
         if entries:
             await conn.executemany(
                 "INSERT OR IGNORE INTO play_artists (play_id, artist, role) VALUES (?, ?, ?)",
@@ -628,9 +657,36 @@ class MusicTrackerDatabase:
             """,
             (*params, limit, offset),
         ) as cursor:
-            entries = [
+            raw_rows = await cursor.fetchall()
+
+        artists_by_play: dict[int, tuple[list[str], list[str]]] = {}
+        if raw_rows:
+            play_ids = [int(row["id"]) for row in raw_rows]
+            placeholders = ",".join("?" for _ in play_ids)
+            async with conn.execute(
+                f"""
+                SELECT play_id, artist, role
+                FROM play_artists
+                WHERE play_id IN ({placeholders})
+                ORDER BY rowid ASC
+                """,
+                tuple(play_ids),
+            ) as pa_cursor:
+                async for pa_row in pa_cursor:
+                    pid = int(pa_row["play_id"])
+                    prim, feat = artists_by_play.setdefault(pid, ([], []))
+                    if pa_row["role"] == "featured":
+                        feat.append(str(pa_row["artist"]))
+                    else:
+                        prim.append(str(pa_row["artist"]))
+
+        entries: list[PlayEntry] = []
+        for row in raw_rows:
+            pid = int(row["id"])
+            prim_list, feat_list = artists_by_play.get(pid, ([], []))
+            entries.append(
                 PlayEntry(
-                    id=int(row["id"]),
+                    id=pid,
                     played_at=str(row["played_at"]),
                     title=str(row["title"]),
                     artist=row["artist"],
@@ -641,9 +697,12 @@ class MusicTrackerDatabase:
                     is_manual=bool(row["is_manual"]),
                     device_name=row["device_name"],
                     area_name=row["area_name"],
+                    primary_artist=(
+                        ", ".join(prim_list) if prim_list else row["artist"]
+                    ),
+                    featured=", ".join(feat_list) if feat_list else None,
                 )
-                async for row in cursor
-            ]
+            )
 
         return entries, total
 
@@ -653,6 +712,7 @@ class MusicTrackerDatabase:
         *,
         title: str,
         artist: str | None = None,
+        featured: str | None | _Unset = _UNSET,
         album: str | None = None,
         duration_sec: float | None = None,
         source_app: str | None = None,
@@ -660,6 +720,20 @@ class MusicTrackerDatabase:
     ) -> bool:
         """Update an existing play entry by ID. Return True if a row was updated."""
         conn = self._require_conn()
+        if featured is _UNSET:
+            stored_artist = artist
+        else:
+            cleaned_featured = (
+                featured.strip()
+                if isinstance(featured, str) and featured.strip()
+                else None
+            )
+            if artist and cleaned_featured:
+                stored_artist = f"{artist} feat. {cleaned_featured}"
+            else:
+                stored_artist = artist or cleaned_featured
+            featured = cleaned_featured
+
         set_clauses = [
             "title = ?",
             "artist = ?",
@@ -667,7 +741,7 @@ class MusicTrackerDatabase:
             "duration_sec = ?",
             "source_app = ?",
         ]
-        params: list[Any] = [title, artist, album, duration_sec, source_app]
+        params: list[Any] = [title, stored_artist, album, duration_sec, source_app]
 
         if played_at is not None:
             played_at_utc = (
@@ -684,7 +758,13 @@ class MusicTrackerDatabase:
             tuple(params),
         )
         if cursor.rowcount > 0:
-            await self._async_sync_play_artists(conn, play_id, artist, title)
+            await self._async_sync_play_artists(
+                conn,
+                play_id,
+                artist,
+                title,
+                featured_override=featured,
+            )
         await conn.commit()
         return cursor.rowcount > 0
 

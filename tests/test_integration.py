@@ -129,7 +129,7 @@ async def test_setup_services_sensors_and_unload(
     assert plays_msg["result"]["total"] == 1
     play_id = plays_msg["result"]["plays"][0]["id"]
 
-    # Update play via WebSocket
+    # Update play via WebSocket (including featured artist)
     await client.send_json(
         {
             "id": 3,
@@ -137,6 +137,7 @@ async def test_setup_services_sensors_and_unload(
             "play_id": play_id,
             "title": "Shine On You Crazy Diamond",
             "artist": "Pink Floyd",
+            "featured": "Dick Parry",
             "album": "Wish You Were Here",
         }
     )
@@ -146,7 +147,7 @@ async def test_setup_services_sensors_and_unload(
 
     state_last = hass.states.get("sensor.music_tracker_last_played")
     assert state_last is not None
-    assert state_last.state == "Pink Floyd - Shine On You Crazy Diamond"
+    assert state_last.state == "Pink Floyd feat. Dick Parry - Shine On You Crazy Diamond"
 
     # Update play via service
     await hass.services.async_call(

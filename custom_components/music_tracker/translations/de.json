@@ -134,6 +134,10 @@
           "name": "Interpret",
           "description": "Korrigierter Name des Interpreten."
         },
+        "featured": {
+          "name": "Feature / Gast",
+          "description": "Optionale Feature-Gäste (kommagetrennt)."
+        },
         "album": {
           "name": "Album",
           "description": "Korrigierter Name des Albums."

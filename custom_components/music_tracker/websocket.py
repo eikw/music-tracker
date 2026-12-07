@@ -151,6 +151,8 @@ async def ws_get_plays(
                     "played_at": entry.played_at,
                     "title": entry.title,
                     "artist": entry.artist,
+                    "primary_artist": entry.primary_artist,
+                    "featured": entry.featured,
                     "album": entry.album,
                     "duration_sec": entry.duration_sec,
                     "entity_id": entry.entity_id,
@@ -171,6 +173,7 @@ async def ws_get_plays(
         vol.Required("play_id"): vol.All(vol.Coerce(int), vol.Range(min=1)),
         vol.Required("title"): str,
         vol.Optional("artist"): vol.Any(str, None),
+        vol.Optional("featured"): vol.Any(str, None),
         vol.Optional("album"): vol.Any(str, None),
         vol.Optional("duration_sec"): vol.Any(
             vol.All(vol.Coerce(float), vol.Range(min=1.0, max=86400.0)), None
@@ -213,14 +216,31 @@ async def ws_update_play(
     raw_source = msg.get("source_app")
     raw_duration = msg.get("duration_sec")
 
+    update_kwargs: dict[str, Any] = {
+        "title": title,
+        "artist": raw_artist.strip()
+        if isinstance(raw_artist, str) and raw_artist.strip()
+        else None,
+        "album": raw_album.strip()
+        if isinstance(raw_album, str) and raw_album.strip()
+        else None,
+        "duration_sec": float(raw_duration) if raw_duration is not None else None,
+        "source_app": raw_source.strip()
+        if isinstance(raw_source, str) and raw_source.strip()
+        else None,
+        "played_at": played_at,
+    }
+    if "featured" in msg:
+        raw_featured = msg.get("featured")
+        update_kwargs["featured"] = (
+            raw_featured.strip()
+            if isinstance(raw_featured, str) and raw_featured.strip()
+            else None
+        )
+
     updated = await runtime.database.async_update_play(
         msg["play_id"],
-        title=title,
-        artist=raw_artist.strip() if isinstance(raw_artist, str) and raw_artist.strip() else None,
-        album=raw_album.strip() if isinstance(raw_album, str) and raw_album.strip() else None,
-        duration_sec=float(raw_duration) if raw_duration is not None else None,
-        source_app=raw_source.strip() if isinstance(raw_source, str) and raw_source.strip() else None,
-        played_at=played_at,
+        **update_kwargs,
     )
     if not updated:
         connection.send_error(msg["id"], "not_found", "Play entry not found")

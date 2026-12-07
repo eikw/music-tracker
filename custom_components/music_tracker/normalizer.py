@@ -34,6 +34,16 @@ class NormalizedPlayback:
 _PLACEHOLDER_STRINGS: frozenset[str] = frozenset(
     {"null", "none", "unknown", "unavailable", "<unknown>"}
 )
+_GENERIC_SOURCE_PLACEHOLDERS: frozenset[str] = frozenset(
+    {"automatic", "auto", "default", "standard", "none"}
+)
+_KNOWN_MEDIA_PLAYER_APPS: dict[str, str] = {
+    **{k.lower(): v for k, v in KNOWN_ANDROID_APPS.items()},
+    "com.google.android.youtube": "YouTube",
+    "233637de": "YouTube",
+    "spotify.exe": "Spotify",
+    "spotify": "Spotify",
+}
 _ARTIST_TITLE_RE = re.compile(r"^(.+?)\s+[-–—]\s+(.+)$")
 _YOUTUBE_CAST_APP_ID = "233637de"
 _BROWSER_SOURCE_RE = re.compile(
@@ -292,17 +302,88 @@ def is_last_notification_sensor(state: State) -> bool:
     return "package" in attrs and ("android.title" in attrs or "android.text" in attrs)
 
 
+def _detect_service_from_hints(
+    content_id: str | None,
+    picture_url: str | None,
+) -> str | None:
+    """Infer streaming service from media_content_id or entity_picture URL."""
+    for raw in (content_id, picture_url):
+        if not raw:
+            continue
+        val = raw.strip().lower()
+        if "spotify:" in val or "open.spotify.com" in val or "scdn.co" in val:
+            return "Spotify"
+        if "music.youtube.com" in val or "ytmusic:" in val:
+            return "YouTube Music"
+        if "youtube.com" in val or "youtu.be" in val or "i.ytimg.com" in val:
+            return "YouTube"
+        if "tidal:" in val or "tidal.com" in val:
+            return "TIDAL"
+        if "deezer:" in val or "deezer.com" in val or "dzcdn.net" in val:
+            return "Deezer"
+        if "soundcloud:" in val or "soundcloud.com" in val or "sndcdn.com" in val:
+            return "SoundCloud"
+        if "music.apple.com" in val or "apple_music:" in val or "mzstatic.com" in val:
+            return "Apple Music"
+    return None
+
+
+def _resolve_media_player_source(
+    attrs: dict[str, Any],
+    content_id: str | None,
+) -> tuple[str | None, str | None]:
+    """Resolve friendly source_app and source_id for a media_player entity."""
+    app_name = _clean_str(attrs.get("app_name"))
+    app_id = _clean_str(attrs.get("app_id"))
+    raw_source = _clean_str(attrs.get("source"))
+    source_attr = (
+        None
+        if raw_source and raw_source.lower() in _GENERIC_SOURCE_PLACEHOLDERS
+        else raw_source
+    )
+    picture_url = _clean_str(attrs.get("entity_picture") or attrs.get("media_image_url"))
+    inferred = _detect_service_from_hints(content_id, picture_url)
+
+    def _map_app(val: str | None) -> str | None:
+        if not val:
+            return None
+        if val.lower() in _GENERIC_SOURCE_PLACEHOLDERS:
+            return None
+        return _KNOWN_MEDIA_PLAYER_APPS.get(val.lower(), val)
+
+    mapped_app_name = _map_app(app_name)
+    mapped_app_id = _map_app(app_id)
+    source_app: str | None = None
+
+    if mapped_app_name:
+        if inferred and is_browser_source(mapped_app_name, mapped_app_id):
+            source_app = inferred
+        else:
+            source_app = mapped_app_name
+    elif mapped_app_id:
+        source_app = (
+            inferred
+            if inferred and is_browser_source(mapped_app_id, None)
+            else mapped_app_id
+        )
+    elif inferred:
+        source_app = inferred
+    else:
+        source_app = _map_app(source_attr)
+
+    source_id = app_id or source_attr or source_app
+    return source_app, source_id
+
+
 def _normalize_media_player(state: State) -> NormalizedPlayback:
     """Normalize a media_player entity state."""
-    attrs = state.attributes
+    attrs = dict(state.attributes)
     state_lower = state.state.lower()
     duration = _to_float(attrs.get("media_duration"))
     position = _to_float(attrs.get("media_position"))
     content_type = _clean_str(attrs.get("media_content_type"))
-    source_raw = _clean_str(
-        attrs.get("app_name") or attrs.get("app_id") or attrs.get("source")
-    )
-    source_id = _clean_str(attrs.get("app_id") or attrs.get("source") or source_raw)
+    content_id = _clean_str(attrs.get("media_content_id"))
+    source_app, source_id = _resolve_media_player_source(attrs, content_id)
 
     return NormalizedPlayback(
         entity_id=state.entity_id,
@@ -314,9 +395,9 @@ def _normalize_media_player(state: State) -> NormalizedPlayback:
         duration_sec=duration if duration is not None and duration > 0 else None,
         position_sec=position if position is not None and position >= 0 else None,
         content_type=content_type.lower() if content_type else None,
-        source_app=source_raw,
+        source_app=source_app,
         source_id=source_id,
-        content_id=_clean_str(attrs.get("media_content_id")),
+        content_id=content_id,
         active_child_entity_id=_clean_str(attrs.get("active_child")),
     )
 

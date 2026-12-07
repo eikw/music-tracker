@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "music_tracker"
 NAME: Final = "Music Tracker"
-VERSION: Final = "0.3.0"
+VERSION: Final = "0.3.1"
 
 DB_FILENAME: Final = "music_tracker.db"
 
@@ -78,6 +78,7 @@ ATTR_LIMIT: Final = "limit"
 ATTR_PLAY_ID: Final = "play_id"
 ATTR_TITLE: Final = "title"
 ATTR_ARTIST: Final = "artist"
+ATTR_FEATURED: Final = "featured"
 ATTR_ALBUM: Final = "album"
 ATTR_DURATION_SEC: Final = "duration_sec"
 ATTR_SOURCE_NAME: Final = "source_name"

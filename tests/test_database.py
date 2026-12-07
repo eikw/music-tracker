@@ -155,6 +155,8 @@ async def test_database_list_update_and_delete_plays(tmp_path: Path) -> None:
     entries, total = await db.async_get_plays(limit=10, offset=0)
     assert total == 2
     assert [e.id for e in entries] == [id2, id1]
+    assert entries[1].primary_artist == "Wrong Artist"
+    assert entries[1].featured is None
 
     filtered, filtered_total = await db.async_get_plays(search="Pink")
     assert filtered_total == 1
@@ -219,6 +221,28 @@ async def test_database_multi_artist_stats_catalog_and_migration(tmp_path: Path)
 
     catalog = await db.async_get_catalog(artist="Apache 207")
     assert len(catalog.tracks) == 2
+
+    # async_get_plays returns separated primary_artist and featured
+    entries, _ = await db.async_get_plays(limit=10, offset=0)
+    play_entry = next(e for e in entries if e.id == play_id)
+    assert play_entry.primary_artist == "Sido"
+    assert play_entry.featured == "Apache 207"
+
+    # Updating with explicit featured stores combined artist and splits roles
+    await db.async_update_play(
+        play_id,
+        title="2002",
+        artist="Sido",
+        featured="Kool Savas",
+        album="Ich & keine Maske",
+        duration_sec=210.0,
+        source_app="Spotify",
+    )
+    entries_upd, _ = await db.async_get_plays(limit=10, offset=0)
+    play_upd = next(e for e in entries_upd if e.id == play_id)
+    assert play_upd.artist == "Sido feat. Kool Savas"
+    assert play_upd.primary_artist == "Sido"
+    assert play_upd.featured == "Kool Savas"
 
     # Updating the play replaces its play_artists entries
     await db.async_update_play(

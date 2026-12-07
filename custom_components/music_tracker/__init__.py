@@ -40,6 +40,7 @@ from .const import (
     ATTR_ALBUM,
     ATTR_ARTIST,
     ATTR_DURATION_SEC,
+    ATTR_FEATURED,
     ATTR_LIMIT,
     ATTR_PERIOD,
     ATTR_PLAY_ID,
@@ -115,6 +116,7 @@ UPDATE_PLAY_SCHEMA = vol.Schema(
         vol.Required(ATTR_PLAY_ID): vol.All(vol.Coerce(int), vol.Range(min=1)),
         vol.Required(ATTR_TITLE): cv.string,
         vol.Optional(ATTR_ARTIST): vol.Any(cv.string, None),
+        vol.Optional(ATTR_FEATURED): vol.Any(cv.string, None),
         vol.Optional(ATTR_ALBUM): vol.Any(cv.string, None),
         vol.Optional(ATTR_DURATION_SEC): vol.Any(
             vol.All(vol.Coerce(float), vol.Range(min=1.0, max=86400.0)), None
@@ -307,15 +309,24 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             _parse_played_at_utc(raw_played_at) if raw_played_at is not None else None
         )
 
+        update_kwargs: dict[str, Any] = {
+            "title": title,
+            "artist": artist or None,
+            "album": album or None,
+            "duration_sec": duration_sec,
+            "source_app": source_app or None,
+            "played_at": played_at,
+        }
+        if ATTR_FEATURED in call.data:
+            raw_featured = call.data.get(ATTR_FEATURED)
+            update_kwargs["featured"] = (
+                str(raw_featured).strip() if raw_featured else None
+            )
+
         try:
             updated = await runtime.database.async_update_play(
                 play_id,
-                title=title,
-                artist=artist or None,
-                album=album or None,
-                duration_sec=duration_sec,
-                source_app=source_app or None,
-                played_at=played_at,
+                **update_kwargs,
             )
         except Exception as err:
             raise HomeAssistantError(

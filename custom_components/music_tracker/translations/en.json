@@ -134,6 +134,10 @@
           "name": "Artist",
           "description": "Updated artist name."
         },
+        "featured": {
+          "name": "Featured artist(s)",
+          "description": "Optional featured guest artist(s) (comma-separated)."
+        },
         "album": {
           "name": "Album",
           "description": "Updated album name."

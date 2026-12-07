@@ -260,3 +260,73 @@ def test_split_artists_handles_features_collabs_and_exceptions() -> None:
         ("Nick Cave & The Bad Seeds", "primary")
     ]
     assert split_artists(None, "Instrumental") == []
+
+
+def test_normalize_media_player_infers_source_and_ignores_automatic() -> None:
+    """Generic 'Automatic' source is ignored and inferred from content_id or picture."""
+    spotify_state = State(
+        "media_player.living_room",
+        "playing",
+        {
+            "media_title": "Time",
+            "media_artist": "Pink Floyd",
+            "source": "Automatic",
+            "media_content_id": "spotify:track:12345",
+        },
+    )
+    res_spotify = normalize_state(spotify_state)
+    assert res_spotify is not None
+    assert res_spotify.source_app == "Spotify"
+
+    yt_music_state = State(
+        "media_player.living_room",
+        "playing",
+        {
+            "media_title": "Money",
+            "media_artist": "Pink Floyd",
+            "source": "Automatic",
+            "media_content_id": "https://music.youtube.com/watch?v=abc",
+        },
+    )
+    res_ytm = normalize_state(yt_music_state)
+    assert res_ytm is not None
+    assert res_ytm.source_app == "YouTube Music"
+
+    yt_picture_state = State(
+        "media_player.living_room",
+        "playing",
+        {
+            "media_title": "Pink Floyd - Comfortably Numb",
+            "source": "Automatic",
+            "entity_picture": "https://i.ytimg.com/vi/xyz/hqdefault.jpg",
+        },
+    )
+    res_yt = normalize_state(yt_picture_state)
+    assert res_yt is not None
+    assert res_yt.source_app == "YouTube"
+
+    plain_auto = State(
+        "media_player.living_room",
+        "playing",
+        {
+            "media_title": "Unknown Stream",
+            "source": "Automatic",
+        },
+    )
+    res_auto = normalize_state(plain_auto)
+    assert res_auto is not None
+    assert res_auto.source_app is None
+
+    browser_spotify = State(
+        "media_player.desktop",
+        "playing",
+        {
+            "media_title": "Time",
+            "media_artist": "Pink Floyd",
+            "app_name": "chrome.exe",
+            "entity_picture": "https://i.scdn.co/image/xyz",
+        },
+    )
+    res_browser = normalize_state(browser_spotify)
+    assert res_browser is not None
+    assert res_browser.source_app == "Spotify"
