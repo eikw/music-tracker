@@ -63,6 +63,15 @@ _COLLAB_SPLIT_RE = re.compile(
     re.IGNORECASE,
 )
 _ARTICLE_PREFIX_RE = re.compile(r"^(?:the|die|der|das)\s+", re.IGNORECASE)
+_VIDEO_NOISE_TAG_RE = re.compile(
+    r"\s*[\(\[]\s*(?:"
+    r"(?:official|offizielles?)\s+(?:music\s+|musik\s+|lyric\s+|4k\s+|hd\s+)?"
+    r"(?:video|musikvideo|audio|visualizer)"
+    r"|music\s+video|musikvideo|lyric\s+video|official\s+hd"
+    r"|hd|4k|1080p"
+    r")\s*[\)\]]\s*$",
+    re.IGNORECASE,
+)
 
 DEFAULT_UNSPLIT_ARTISTS: frozenset[str] = frozenset(
     {
@@ -248,6 +257,37 @@ def requires_artist_title_pattern(playback: NormalizedPlayback) -> bool:
     return False
 
 
+def clean_video_title(title: str) -> str:
+    """Strip trailing YouTube video-noise tags like '(Offizielles Video)'."""
+    cleaned = title.strip()
+    while True:
+        updated = _VIDEO_NOISE_TAG_RE.sub("", cleaned).strip()
+        if updated == cleaned or not updated:
+            break
+        cleaned = updated
+    return cleaned
+
+
+def strip_redundant_artist_prefix(artist: str | None, title: str) -> str:
+    """Strip a redundant 'Artist - ' prefix from title when it matches artist."""
+    if not artist or not title:
+        return title
+    artist_clean = artist.strip()
+    title_clean = title.strip()
+    if not artist_clean or not title_clean:
+        return title_clean
+    pattern = re.compile(
+        rf"^{re.escape(artist_clean)}\s+[-–—]\s+(.+)$",
+        re.IGNORECASE,
+    )
+    match = pattern.match(title_clean)
+    if match:
+        stripped = _clean_str(match.group(1))
+        if stripped:
+            return clean_video_title(stripped)
+    return title_clean
+
+
 def parse_artist_title(raw_title: str | None) -> tuple[str, str] | None:
     """Parse an 'Artist - Title' string into (artist, title) or return None."""
     if not raw_title:
@@ -261,7 +301,10 @@ def parse_artist_title(raw_title: str | None) -> tuple[str, str] | None:
         return None
     if artist.lower() == "youtube" or title.lower() == "youtube":
         return None
-    return artist, title
+    cleaned_title = clean_video_title(title)
+    if not cleaned_title:
+        return None
+    return artist, cleaned_title
 
 
 def _clean_str(value: Any) -> str | None:

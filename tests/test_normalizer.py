@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.core import State
 
 from custom_components.music_tracker.normalizer import (
+    clean_video_title,
     is_browser_source,
     is_last_notification_sensor,
     is_media_session_sensor,
@@ -12,6 +13,7 @@ from custom_components.music_tracker.normalizer import (
     normalize_state,
     parse_artist_title,
     split_artists,
+    strip_redundant_artist_prefix,
 )
 
 
@@ -219,7 +221,18 @@ def test_youtube_source_detection_and_title_parsing() -> None:
     )
     assert parse_artist_title("Daft Punk – Get Lucky (Official Audio)") == (
         "Daft Punk",
-        "Get Lucky (Official Audio)",
+        "Get Lucky",
+    )
+    assert parse_artist_title("Audio88 - Wenn Du so klug bist (Offizielles Video)") == (
+        "Audio88",
+        "Wenn Du so klug bist",
+    )
+    assert clean_video_title("Money (Live at Pompeii)") == "Money (Live at Pompeii)"
+    assert (
+        strip_redundant_artist_prefix(
+            "Audio88", "Audio88 - Wenn Du so klug bist (Offizielles Video)"
+        )
+        == "Wenn Du so klug bist"
     )
     assert parse_artist_title("Spider-Man Gameplay Part 1") is None
     assert parse_artist_title("Meine neue Küche | Vlog #12") is None

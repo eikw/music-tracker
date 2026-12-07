@@ -388,4 +388,22 @@ async def test_youtube_video_requires_artist_title_pattern(hass: HomeAssistant) 
     )
     assert tracker.should_track(desktop_browser_album) is True
 
+    # Unknown source where artist is set and title still includes 'Artist - Title (Offizielles Video)'
+    redundant_prefix = _make_playback(
+        entity_id="media_player.living_room",
+        title="Audio88 - Wenn Du so klug bist (Offizielles Video)",
+        artist="Audio88",
+        album=None,
+        content_type=None,
+        source_app=None,
+        source_id=None,
+    )
+    await tracker.handle_playback(redundant_prefix)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=25))
+    await hass.async_block_till_done()
+    assert any(
+        p.artist == "Audio88" and p.title == "Wenn Du so klug bist"
+        for p in scrobbled
+    )
+
     tracker.stop()

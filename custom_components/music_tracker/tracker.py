@@ -26,6 +26,7 @@ from .normalizer import (
     NormalizedPlayback,
     parse_artist_title,
     requires_artist_title_pattern,
+    strip_redundant_artist_prefix,
 )
 
 if TYPE_CHECKING:
@@ -93,6 +94,12 @@ class MusicTracker:
                 return None
             artist, title = parsed
             return replace(playback, artist=artist, title=title)
+        if playback.title and playback.artist:
+            cleaned_title = strip_redundant_artist_prefix(
+                playback.artist, playback.title
+            )
+            if cleaned_title != playback.title:
+                return replace(playback, title=cleaned_title)
         return playback
 
     def _passes_filters(self, playback: NormalizedPlayback) -> bool:
