@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import aiosqlite
 
 from .const import DEFAULT_STATISTICS_LIMIT, VALID_PERIODS
+from .normalizer import split_artists
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -117,6 +118,7 @@ class MusicTrackerDatabase:
         conn.row_factory = aiosqlite.Row
         await conn.execute("PRAGMA journal_mode=WAL;")
         await conn.execute("PRAGMA synchronous=NORMAL;")
+        await conn.execute("PRAGMA foreign_keys=ON;")
         await conn.execute(
             """
             CREATE TABLE IF NOT EXISTS plays (
@@ -159,6 +161,20 @@ class MusicTrackerDatabase:
         )
         await conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS play_artists (
+                play_id INTEGER NOT NULL,
+                artist TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'primary',
+                PRIMARY KEY (play_id, artist, role),
+                FOREIGN KEY (play_id) REFERENCES plays(id) ON DELETE CASCADE
+            );
+            """
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_play_artists_artist ON play_artists(artist);"
+        )
+        await conn.execute(
+            """
             DELETE FROM plays
             WHERE LOWER(TRIM(title)) IN ('null', 'none', 'unknown', 'unavailable', '<unknown>')
               AND (
@@ -167,8 +183,41 @@ class MusicTrackerDatabase:
               );
             """
         )
+        # Backfill play_artists for existing plays
+        async with conn.execute(
+            """
+            SELECT id, artist, title
+            FROM plays
+            WHERE artist IS NOT NULL
+              AND artist != ''
+              AND NOT EXISTS (
+                  SELECT 1 FROM play_artists pa WHERE pa.play_id = plays.id
+              );
+            """
+        ) as cursor:
+            rows_to_migrate = await cursor.fetchall()
+        for row in rows_to_migrate:
+            await self._async_sync_play_artists(
+                conn, int(row["id"]), row["artist"], str(row["title"])
+            )
         await conn.commit()
         self._conn = conn
+
+    @staticmethod
+    async def _async_sync_play_artists(
+        conn: aiosqlite.Connection,
+        play_id: int,
+        artist: str | None,
+        title: str,
+    ) -> None:
+        """Replace play_artists rows for a single play entry."""
+        await conn.execute("DELETE FROM play_artists WHERE play_id = ?", (play_id,))
+        entries = split_artists(artist, title)
+        if entries:
+            await conn.executemany(
+                "INSERT OR IGNORE INTO play_artists (play_id, artist, role) VALUES (?, ?, ?)",
+                [(play_id, name, role) for name, role in entries],
+            )
 
     async def async_close(self) -> None:
         """Close the SQLite connection."""
@@ -220,8 +269,11 @@ class MusicTrackerDatabase:
                 content_id,
             ),
         )
+        play_id = int(cursor.lastrowid or 0)
+        if play_id:
+            await self._async_sync_play_artists(conn, play_id, artist, title)
         await conn.commit()
-        return int(cursor.lastrowid or 0)
+        return play_id
 
     async def async_enrich_recent_play(
         self,
@@ -351,13 +403,17 @@ class MusicTrackerDatabase:
 
         and_prefix = f"{where_clause} AND" if where_clause else "WHERE"
 
+        p_where = "WHERE p.played_at >= ?" if start_iso is not None else ""
         async with conn.execute(
             f"""
-            SELECT artist, COUNT(*) AS plays, COALESCE(SUM(duration_sec), 0.0) AS total_sec
-            FROM plays
-            {and_prefix} artist IS NOT NULL AND artist != ''
-            GROUP BY artist
-            ORDER BY plays DESC, artist ASC
+            SELECT MIN(pa.artist) AS artist,
+                   COUNT(DISTINCT pa.play_id) AS plays,
+                   COALESCE(SUM(p.duration_sec), 0.0) AS total_sec
+            FROM play_artists pa
+            JOIN plays p ON p.id = pa.play_id
+            {p_where}
+            GROUP BY LOWER(pa.artist)
+            ORDER BY plays DESC, artist COLLATE NOCASE ASC
             LIMIT ?
             """,
             (*base_params, limit),
@@ -466,9 +522,9 @@ class MusicTrackerDatabase:
 
         async with conn.execute(
             """
-            SELECT DISTINCT artist
-            FROM plays
-            WHERE artist IS NOT NULL AND artist != ''
+            SELECT MIN(artist) AS artist
+            FROM play_artists
+            GROUP BY LOWER(artist)
             ORDER BY artist COLLATE NOCASE ASC
             """
         ) as cursor:
@@ -477,7 +533,12 @@ class MusicTrackerDatabase:
         filter_clause = ""
         params: tuple[Any, ...] = ()
         if artist and artist.strip():
-            filter_clause = "WHERE LOWER(artist) = LOWER(?)"
+            filter_clause = (
+                "WHERE EXISTS ("
+                "SELECT 1 FROM play_artists pa "
+                "WHERE pa.play_id = plays.id AND LOWER(pa.artist) = LOWER(?)"
+                ")"
+            )
             params = (artist.strip(),)
 
         album_where = (
@@ -622,6 +683,8 @@ class MusicTrackerDatabase:
             f"UPDATE plays SET {', '.join(set_clauses)} WHERE id = ?",
             tuple(params),
         )
+        if cursor.rowcount > 0:
+            await self._async_sync_play_artists(conn, play_id, artist, title)
         await conn.commit()
         return cursor.rowcount > 0
 

@@ -182,3 +182,68 @@ async def test_database_list_update_and_delete_plays(tmp_path: Path) -> None:
     assert await db.async_get_total_plays() == 1
 
     await db.async_close()
+
+
+async def test_database_multi_artist_stats_catalog_and_migration(tmp_path: Path) -> None:
+    """Featured and collab artists are counted individually and migrated on connect."""
+    db_path = tmp_path / "multi_artist.db"
+    db = MusicTrackerDatabase(db_path)
+    await db.async_connect()
+
+    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    play_id = await db.async_record_play(
+        played_at=now,
+        title="2002",
+        artist="Sido feat. Apache 207",
+        album="Ich & keine Maske",
+        duration_sec=210.0,
+        entity_id="media_player.living_room",
+        source_app="Spotify",
+    )
+    await db.async_record_play(
+        played_at=now + timedelta(minutes=5),
+        title="Roller",
+        artist="Apache 207",
+        album="Treppenhaus",
+        duration_sec=180.0,
+        entity_id="media_player.living_room",
+        source_app="Spotify",
+    )
+
+    stats = await db.async_get_period_statistics("all", now)
+    assert stats.play_count == 2
+    assert stats.top_artists == [
+        {"artist": "Apache 207", "plays": 2, "minutes": 6.5},
+        {"artist": "Sido", "plays": 1, "minutes": 3.5},
+    ]
+
+    catalog = await db.async_get_catalog(artist="Apache 207")
+    assert len(catalog.tracks) == 2
+
+    # Updating the play replaces its play_artists entries
+    await db.async_update_play(
+        play_id,
+        title="2002",
+        artist="Sido und Kool Savas",
+        album="Ich & keine Maske",
+        duration_sec=210.0,
+        source_app="Spotify",
+    )
+    stats_after = await db.async_get_period_statistics("all", now)
+    artists_map = {item["artist"]: item["plays"] for item in stats_after.top_artists}
+    assert artists_map == {"Apache 207": 1, "Kool Savas": 1, "Sido": 1}
+
+    # Simulate pre-migration DB by clearing play_artists and reconnecting
+    conn = db._require_conn()
+    await conn.execute("DELETE FROM play_artists;")
+    await conn.commit()
+    await db.async_close()
+
+    await db.async_connect()
+    stats_migrated = await db.async_get_period_statistics("all", now)
+    assert {item["artist"]: item["plays"] for item in stats_migrated.top_artists} == {
+        "Apache 207": 1,
+        "Kool Savas": 1,
+        "Sido": 1,
+    }
+    await db.async_close()

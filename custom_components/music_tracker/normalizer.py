@@ -40,6 +40,145 @@ _BROWSER_SOURCE_RE = re.compile(
     r"(?:^|[^a-z0-9])(chrome|chromium|firefox|msedge|microsoft\s+edge|brave|opera|vivaldi|safari|waterfox|librewolf|zen)(?:$|[^a-z0-9])",
     re.IGNORECASE,
 )
+_FEATURED_PAREN_RE = re.compile(
+    r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring)\s+([^\)\]]+)[\)\]]",
+    re.IGNORECASE,
+)
+_FEATURED_INLINE_RE = re.compile(
+    r"\s+(?:feat\.?|ft\.?|featuring)\s+(.+)$",
+    re.IGNORECASE,
+)
+_COLLAB_SPLIT_RE = re.compile(
+    r"\s*(?:,|&|\bund\b|\band\b|\bx\b|\bvs\.?\b)\s*",
+    re.IGNORECASE,
+)
+_ARTICLE_PREFIX_RE = re.compile(r"^(?:the|die|der|das)\s+", re.IGNORECASE)
+
+DEFAULT_UNSPLIT_ARTISTS: frozenset[str] = frozenset(
+    {
+        "above & beyond",
+        "angus & julia stone",
+        "blood, sweat & tears",
+        "bob marley & the wailers",
+        "bruce springsteen & the e street band",
+        "chase & status",
+        "crosby, stills & nash",
+        "crosby, stills, nash & young",
+        "daryl hall & john oates",
+        "earth, wind & fire",
+        "emerson, lake & palmer",
+        "florence + the machine",
+        "hall & oates",
+        "huey lewis & the news",
+        "kool & the gang",
+        "mumford & sons",
+        "nick cave & the bad seeds",
+        "of monsters and men",
+        "peter, paul and mary",
+        "simon & garfunkel",
+        "sly & the family stone",
+        "tegan and sara",
+        "tom petty and the heartbreakers",
+        "tyler, the creator",
+    }
+)
+
+
+def _split_collab_segment(
+    segment: str,
+    exceptions: frozenset[str],
+) -> list[str]:
+    """Split a single artist segment on collaboration delimiters unless excepted."""
+    cleaned = _clean_str(segment)
+    if not cleaned:
+        return []
+    if cleaned.lower() in exceptions:
+        return [cleaned]
+
+    parts: list[str] = []
+    pos = 0
+    for match in _COLLAB_SPLIT_RE.finditer(cleaned):
+        delim = match.group(0).strip().lower()
+        right_rest = cleaned[match.end() :].lstrip()
+        # Do not split backing bands like "Nick Cave & The Bad Seeds"
+        if delim in {"&", "and", "und"} and _ARTICLE_PREFIX_RE.match(right_rest):
+            continue
+        left_part = _clean_str(cleaned[pos : match.start()])
+        if left_part:
+            parts.append(left_part)
+        pos = match.end()
+
+    tail = _clean_str(cleaned[pos:])
+    if tail:
+        parts.append(tail)
+
+    return parts or [cleaned]
+
+
+def split_artists(
+    raw_artist: str | None,
+    raw_title: str | None = None,
+    *,
+    unsplit_exceptions: set[str] | frozenset[str] | None = None,
+) -> list[tuple[str, str]]:
+    """Split artist metadata (and title feat. tags) into [(artist, role), ...]."""
+    exceptions = (
+        DEFAULT_UNSPLIT_ARTISTS | {e.strip().lower() for e in unsplit_exceptions}
+        if unsplit_exceptions
+        else DEFAULT_UNSPLIT_ARTISTS
+    )
+
+    primary_raw = _clean_str(raw_artist)
+    featured_segments: list[str] = []
+
+    if primary_raw:
+        # Extract "(feat. ...)" / "[feat. ...]" from artist string
+        for m in _FEATURED_PAREN_RE.finditer(primary_raw):
+            featured_segments.append(m.group(1))
+        primary_without_parens = _clean_str(_FEATURED_PAREN_RE.sub("", primary_raw))
+
+        # Extract trailing "feat. ..." / "ft. ..." / "featuring ..."
+        if primary_without_parens:
+            inline_match = _FEATURED_INLINE_RE.search(primary_without_parens)
+            if inline_match:
+                featured_segments.append(inline_match.group(1))
+                primary_raw = _clean_str(
+                    primary_without_parens[: inline_match.start()]
+                )
+            else:
+                primary_raw = primary_without_parens
+        else:
+            primary_raw = None
+
+    # Also extract featured artists from track title, e.g. "Song (feat. Guest)"
+    cleaned_title = _clean_str(raw_title)
+    if cleaned_title:
+        for m in _FEATURED_PAREN_RE.finditer(cleaned_title):
+            featured_segments.append(m.group(1))
+        inline_title_match = _FEATURED_INLINE_RE.search(
+            _FEATURED_PAREN_RE.sub("", cleaned_title)
+        )
+        if inline_title_match:
+            featured_segments.append(inline_title_match.group(1))
+
+    result: list[tuple[str, str]] = []
+    seen_lower: set[str] = set()
+
+    if primary_raw:
+        for artist_name in _split_collab_segment(primary_raw, exceptions):
+            key = artist_name.lower()
+            if key not in seen_lower:
+                seen_lower.add(key)
+                result.append((artist_name, "primary"))
+
+    for seg in featured_segments:
+        for artist_name in _split_collab_segment(seg, exceptions):
+            key = artist_name.lower()
+            if key not in seen_lower:
+                seen_lower.add(key)
+                result.append((artist_name, "featured"))
+
+    return result
 
 
 def is_youtube_video_source(

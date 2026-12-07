@@ -11,6 +11,7 @@ from custom_components.music_tracker.normalizer import (
     is_youtube_video_source,
     normalize_state,
     parse_artist_title,
+    split_artists,
 )
 
 
@@ -228,3 +229,34 @@ def test_youtube_source_detection_and_title_parsing() -> None:
     assert is_browser_source("chrome.exe", "chrome.exe") is True
     assert is_browser_source("Mozilla Firefox", None) is True
     assert is_browser_source("Spotify.exe", None) is False
+
+
+def test_split_artists_handles_features_collabs_and_exceptions() -> None:
+    """Split feat./und/&/, artists while preserving known band names."""
+    assert split_artists("Sido feat. Apache 207") == [
+        ("Sido", "primary"),
+        ("Apache 207", "featured"),
+    ]
+    assert split_artists("Sido ft. Apache 207 & Shirin David") == [
+        ("Sido", "primary"),
+        ("Apache 207", "featured"),
+        ("Shirin David", "featured"),
+    ]
+    assert split_artists("Sido und Apache 207") == [
+        ("Sido", "primary"),
+        ("Apache 207", "primary"),
+    ]
+    assert split_artists("Drake, 21 Savage") == [
+        ("Drake", "primary"),
+        ("21 Savage", "primary"),
+    ]
+    assert split_artists("Daft Punk", "Get Lucky (feat. Pharrell Williams)") == [
+        ("Daft Punk", "primary"),
+        ("Pharrell Williams", "featured"),
+    ]
+    assert split_artists("Simon & Garfunkel") == [("Simon & Garfunkel", "primary")]
+    assert split_artists("Tyler, The Creator") == [("Tyler, The Creator", "primary")]
+    assert split_artists("Nick Cave & The Bad Seeds") == [
+        ("Nick Cave & The Bad Seeds", "primary")
+    ]
+    assert split_artists(None, "Instrumental") == []
