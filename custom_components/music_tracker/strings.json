@@ -117,6 +117,50 @@
           "description": "Optional timestamp for backdating plays."
         }
       }
+    },
+    "update_play": {
+      "name": "Update log entry",
+      "description": "Update an existing entry in the playback log.",
+      "fields": {
+        "play_id": {
+          "name": "Entry ID",
+          "description": "Database ID of the entry to update."
+        },
+        "title": {
+          "name": "Title",
+          "description": "Updated track title."
+        },
+        "artist": {
+          "name": "Artist",
+          "description": "Updated artist name."
+        },
+        "album": {
+          "name": "Album",
+          "description": "Updated album name."
+        },
+        "duration_sec": {
+          "name": "Duration (seconds)",
+          "description": "Updated track duration in seconds."
+        },
+        "source_name": {
+          "name": "Source",
+          "description": "Updated playback source label."
+        },
+        "played_at": {
+          "name": "Played at",
+          "description": "Optional updated timestamp."
+        }
+      }
+    },
+    "delete_play": {
+      "name": "Delete log entry",
+      "description": "Permanently delete an entry from the playback log.",
+      "fields": {
+        "play_id": {
+          "name": "Entry ID",
+          "description": "Database ID of the entry to delete."
+        }
+      }
     }
   },
   "exceptions": {
@@ -134,6 +178,9 @@
     },
     "database_error": {
       "message": "An unexpected error occurred while accessing the Music Tracker database."
+    },
+    "play_not_found": {
+      "message": "No log entry found with ID {play_id}."
     }
   }
 }

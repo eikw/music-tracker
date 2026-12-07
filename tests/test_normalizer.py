@@ -7,7 +7,9 @@ from homeassistant.core import State
 from custom_components.music_tracker.normalizer import (
     is_last_notification_sensor,
     is_media_session_sensor,
+    is_youtube_video_source,
     normalize_state,
+    parse_artist_title,
 )
 
 
@@ -196,3 +198,27 @@ def test_normalize_ignores_null_and_unknown_placeholder_strings() -> None:
         },
     )
     assert normalize_state(notif_state) is None
+
+
+def test_youtube_source_detection_and_title_parsing() -> None:
+    """Detect normal YouTube vs YouTube Music and parse 'Artist - Title' titles."""
+    assert is_youtube_video_source("YouTube", "YouTube") is True
+    assert is_youtube_video_source("com.google.android.youtube", None) is True
+    assert is_youtube_video_source(None, "233637DE") is True
+    assert (
+        is_youtube_video_source("YouTube Music", "com.google.android.apps.youtube.music")
+        is False
+    )
+    assert is_youtube_video_source("Spotify", "com.spotify.music") is False
+
+    assert parse_artist_title("Pink Floyd - Comfortably Numb") == (
+        "Pink Floyd",
+        "Comfortably Numb",
+    )
+    assert parse_artist_title("Daft Punk – Get Lucky (Official Audio)") == (
+        "Daft Punk",
+        "Get Lucky (Official Audio)",
+    )
+    assert parse_artist_title("Spider-Man Gameplay Part 1") is None
+    assert parse_artist_title("Meine neue Küche | Vlog #12") is None
+    assert parse_artist_title("null - Some Title") is None

@@ -42,6 +42,7 @@ from .const import (
     ATTR_DURATION_SEC,
     ATTR_LIMIT,
     ATTR_PERIOD,
+    ATTR_PLAY_ID,
     ATTR_PLAYED_AT,
     ATTR_SOURCE_NAME,
     ATTR_TITLE,
@@ -62,8 +63,10 @@ from .const import (
     DEFAULT_STRICT_CONTENT_TYPE,
     DOMAIN,
     FRONTEND_URL_PATH,
+    SERVICE_DELETE_PLAY,
     SERVICE_GET_STATISTICS,
     SERVICE_LOG_PLAY,
+    SERVICE_UPDATE_PLAY,
     VALID_PERIODS,
 )
 from .coordinator import (
@@ -106,6 +109,48 @@ LOG_PLAY_SCHEMA = vol.Schema(
         vol.Optional(ATTR_PLAYED_AT): vol.Any(datetime, cv.string, None),
     }
 )
+
+UPDATE_PLAY_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_PLAY_ID): vol.All(vol.Coerce(int), vol.Range(min=1)),
+        vol.Required(ATTR_TITLE): cv.string,
+        vol.Optional(ATTR_ARTIST): vol.Any(cv.string, None),
+        vol.Optional(ATTR_ALBUM): vol.Any(cv.string, None),
+        vol.Optional(ATTR_DURATION_SEC): vol.Any(
+            vol.All(vol.Coerce(float), vol.Range(min=1.0, max=86400.0)), None
+        ),
+        vol.Optional(ATTR_SOURCE_NAME): vol.Any(cv.string, None),
+        vol.Optional(ATTR_PLAYED_AT): vol.Any(datetime, cv.string, None),
+    }
+)
+
+DELETE_PLAY_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_PLAY_ID): vol.All(vol.Coerce(int), vol.Range(min=1)),
+    }
+)
+
+
+def _parse_played_at_utc(raw_played_at: Any) -> datetime:
+    """Parse a datetime or ISO string into a UTC datetime."""
+    if isinstance(raw_played_at, datetime):
+        return (
+            raw_played_at.replace(tzinfo=dt_util.get_default_time_zone())
+            if raw_played_at.tzinfo is None
+            else raw_played_at
+        ).astimezone(UTC)
+
+    parsed = dt_util.parse_datetime(str(raw_played_at))
+    if parsed is None:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="invalid_played_at",
+        )
+    return (
+        parsed.replace(tzinfo=dt_util.get_default_time_zone())
+        if parsed.tzinfo is None
+        else parsed
+    ).astimezone(UTC)
 
 
 def _get_loaded_runtime(hass: HomeAssistant) -> MusicTrackerRuntimeData:
@@ -214,26 +259,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ) or DEFAULT_MANUAL_SOURCE
 
         raw_played_at = call.data.get(ATTR_PLAYED_AT)
-        if raw_played_at is None:
-            played_at = dt_util.utcnow()
-        elif isinstance(raw_played_at, datetime):
-            played_at = (
-                raw_played_at.replace(tzinfo=dt_util.get_default_time_zone())
-                if raw_played_at.tzinfo is None
-                else raw_played_at
-            ).astimezone(UTC)
-        else:
-            parsed = dt_util.parse_datetime(str(raw_played_at))
-            if parsed is None:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN,
-                    translation_key="invalid_played_at",
-                )
-            played_at = (
-                parsed.replace(tzinfo=dt_util.get_default_time_zone())
-                if parsed.tzinfo is None
-                else parsed
-            ).astimezone(UTC)
+        played_at = (
+            dt_util.utcnow()
+            if raw_played_at is None
+            else _parse_played_at_utc(raw_played_at)
+        )
 
         try:
             await runtime.database.async_record_play(
@@ -254,6 +284,75 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 translation_key="database_error",
             ) from err
 
+    async def _handle_update_play(call: ServiceCall) -> None:
+        runtime = _get_loaded_runtime(hass)
+        play_id = int(call.data[ATTR_PLAY_ID])
+        title = str(call.data.get(ATTR_TITLE, "")).strip()
+        if not title:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="missing_title",
+            )
+
+        raw_artist = call.data.get(ATTR_ARTIST)
+        artist = str(raw_artist).strip() if raw_artist else None
+        raw_album = call.data.get(ATTR_ALBUM)
+        album = str(raw_album).strip() if raw_album else None
+        raw_duration = call.data.get(ATTR_DURATION_SEC)
+        duration_sec = float(raw_duration) if raw_duration is not None else None
+        raw_source = call.data.get(ATTR_SOURCE_NAME)
+        source_app = str(raw_source).strip() if raw_source else None
+        raw_played_at = call.data.get(ATTR_PLAYED_AT)
+        played_at = (
+            _parse_played_at_utc(raw_played_at) if raw_played_at is not None else None
+        )
+
+        try:
+            updated = await runtime.database.async_update_play(
+                play_id,
+                title=title,
+                artist=artist or None,
+                album=album or None,
+                duration_sec=duration_sec,
+                source_app=source_app or None,
+                played_at=played_at,
+            )
+        except Exception as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="database_error",
+            ) from err
+
+        if not updated:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="play_not_found",
+                translation_placeholders={"play_id": str(play_id)},
+            )
+
+        await runtime.coordinator.async_refresh()
+
+    async def _handle_delete_play(call: ServiceCall) -> None:
+        runtime = _get_loaded_runtime(hass)
+        play_id = int(call.data[ATTR_PLAY_ID])
+
+        try:
+            deleted = await runtime.database.async_delete_play(play_id)
+        except Exception as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="database_error",
+            ) from err
+
+        if not deleted:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="play_not_found",
+                translation_placeholders={"play_id": str(play_id)},
+            )
+
+        await runtime.coordinator.async_refresh()
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_GET_STATISTICS,
@@ -266,6 +365,20 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         SERVICE_LOG_PLAY,
         _handle_log_play,
         schema=LOG_PLAY_SCHEMA,
+        supports_response=SupportsResponse.NONE,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_UPDATE_PLAY,
+        _handle_update_play,
+        schema=UPDATE_PLAY_SCHEMA,
+        supports_response=SupportsResponse.NONE,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_DELETE_PLAY,
+        _handle_delete_play,
+        schema=DELETE_PLAY_SCHEMA,
         supports_response=SupportsResponse.NONE,
     )
     return True

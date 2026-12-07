@@ -15,12 +15,15 @@ from custom_components.music_tracker.const import (
     ATTR_ARTIST,
     ATTR_DURATION_SEC,
     ATTR_PERIOD,
+    ATTR_PLAY_ID,
     ATTR_SOURCE_NAME,
     ATTR_TITLE,
     CONF_ENTITIES,
     DOMAIN,
+    SERVICE_DELETE_PLAY,
     SERVICE_GET_STATISTICS,
     SERVICE_LOG_PLAY,
+    SERVICE_UPDATE_PLAY,
 )
 from custom_components.music_tracker.diagnostics import async_get_config_entry_diagnostics
 
@@ -119,9 +122,91 @@ async def test_setup_services_sensors_and_unload(
     assert ws_msg["result"]["albums"] == ["Wish You Were Here"]
     assert ws_msg["result"]["tracks"][0]["title"] == "Wish You Were Here"
 
+    # List plays via WebSocket
+    await client.send_json({"id": 2, "type": "music_tracker/plays", "limit": 10, "offset": 0})
+    plays_msg = await client.receive_json()
+    assert plays_msg["success"] is True
+    assert plays_msg["result"]["total"] == 1
+    play_id = plays_msg["result"]["plays"][0]["id"]
+
+    # Update play via WebSocket
+    await client.send_json(
+        {
+            "id": 3,
+            "type": "music_tracker/update_play",
+            "play_id": play_id,
+            "title": "Shine On You Crazy Diamond",
+            "artist": "Pink Floyd",
+            "album": "Wish You Were Here",
+        }
+    )
+    upd_msg = await client.receive_json()
+    assert upd_msg["success"] is True
+    await hass.async_block_till_done()
+
+    state_last = hass.states.get("sensor.music_tracker_last_played")
+    assert state_last is not None
+    assert state_last.state == "Pink Floyd - Shine On You Crazy Diamond"
+
+    # Update play via service
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_UPDATE_PLAY,
+        {
+            ATTR_PLAY_ID: play_id,
+            ATTR_TITLE: "Have a Cigar",
+            ATTR_ARTIST: "Pink Floyd",
+        },
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    state_last = hass.states.get("sensor.music_tracker_last_played")
+    assert state_last is not None
+    assert state_last.state == "Pink Floyd - Have a Cigar"
+
+    # Log a second play and delete it via WebSocket
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_LOG_PLAY,
+        {
+            ATTR_TITLE: "Wrong Entry",
+            ATTR_ARTIST: "Unknown",
+            ATTR_SOURCE_NAME: "YouTube",
+        },
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    await client.send_json({"id": 4, "type": "music_tracker/plays", "limit": 10, "offset": 0})
+    plays_msg2 = await client.receive_json()
+    assert plays_msg2["success"] is True
+    assert plays_msg2["result"]["total"] == 2
+    wrong_id = plays_msg2["result"]["plays"][0]["id"]
+
+    # Delete play via WebSocket
+    await client.send_json(
+        {"id": 5, "type": "music_tracker/delete_play", "play_id": wrong_id}
+    )
+    del_msg = await client.receive_json()
+    assert del_msg["success"] is True
+    await hass.async_block_till_done()
+
+    state_today = hass.states.get("sensor.music_tracker_plays_today")
+    assert state_today is not None
+    assert state_today.state == "1"
+
+    # Deleting nonexistent play via service raises ServiceValidationError
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_DELETE_PLAY,
+            {ATTR_PLAY_ID: wrong_id},
+            blocking=True,
+        )
+
     # Query statistics via WebSocket
     await client.send_json(
-        {"id": 2, "type": "music_tracker/statistics", "period": "all", "limit": 5}
+        {"id": 6, "type": "music_tracker/statistics", "period": "all", "limit": 5}
     )
     stats_msg = await client.receive_json()
     assert stats_msg["success"] is True

@@ -15,6 +15,23 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, slots=True)
+class PlayEntry:
+    """Single recorded play entry from the database."""
+
+    id: int
+    played_at: str
+    title: str
+    artist: str | None
+    album: str | None
+    duration_sec: float | None
+    entity_id: str
+    source_app: str | None
+    is_manual: bool
+    device_name: str | None = None
+    area_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class LastPlayedTrack:
     """Most recently recorded track."""
 
@@ -509,3 +526,108 @@ class MusicTrackerDatabase:
         async with conn.execute("SELECT COUNT(*) AS cnt FROM plays") as cursor:
             row = await cursor.fetchone()
         return int(row["cnt"]) if row else 0
+
+    async def async_get_plays(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        search: str | None = None,
+    ) -> tuple[list[PlayEntry], int]:
+        """Return paginated play entries ordered newest-first, plus total count."""
+        conn = self._require_conn()
+        where_clause = ""
+        params: tuple[Any, ...] = ()
+        if search and search.strip():
+            pattern = f"%{search.strip()}%"
+            where_clause = (
+                "WHERE title LIKE ? COLLATE NOCASE "
+                "OR COALESCE(artist, '') LIKE ? COLLATE NOCASE "
+                "OR COALESCE(album, '') LIKE ? COLLATE NOCASE "
+                "OR COALESCE(source_app, '') LIKE ? COLLATE NOCASE "
+                "OR COALESCE(device_name, '') LIKE ? COLLATE NOCASE"
+            )
+            params = (pattern, pattern, pattern, pattern, pattern)
+
+        async with conn.execute(
+            f"SELECT COUNT(*) AS cnt FROM plays {where_clause}",
+            params,
+        ) as cursor:
+            count_row = await cursor.fetchone()
+        total = int(count_row["cnt"]) if count_row else 0
+
+        async with conn.execute(
+            f"""
+            SELECT id, played_at, title, artist, album, duration_sec,
+                   entity_id, source_app, is_manual, device_name, area_name
+            FROM plays
+            {where_clause}
+            ORDER BY played_at DESC, id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (*params, limit, offset),
+        ) as cursor:
+            entries = [
+                PlayEntry(
+                    id=int(row["id"]),
+                    played_at=str(row["played_at"]),
+                    title=str(row["title"]),
+                    artist=row["artist"],
+                    album=row["album"],
+                    duration_sec=row["duration_sec"],
+                    entity_id=str(row["entity_id"]),
+                    source_app=row["source_app"],
+                    is_manual=bool(row["is_manual"]),
+                    device_name=row["device_name"],
+                    area_name=row["area_name"],
+                )
+                async for row in cursor
+            ]
+
+        return entries, total
+
+    async def async_update_play(
+        self,
+        play_id: int,
+        *,
+        title: str,
+        artist: str | None = None,
+        album: str | None = None,
+        duration_sec: float | None = None,
+        source_app: str | None = None,
+        played_at: datetime | None = None,
+    ) -> bool:
+        """Update an existing play entry by ID. Return True if a row was updated."""
+        conn = self._require_conn()
+        set_clauses = [
+            "title = ?",
+            "artist = ?",
+            "album = ?",
+            "duration_sec = ?",
+            "source_app = ?",
+        ]
+        params: list[Any] = [title, artist, album, duration_sec, source_app]
+
+        if played_at is not None:
+            played_at_utc = (
+                played_at.replace(tzinfo=UTC)
+                if played_at.tzinfo is None
+                else played_at.astimezone(UTC)
+            )
+            set_clauses.append("played_at = ?")
+            params.append(played_at_utc.isoformat())
+
+        params.append(play_id)
+        cursor = await conn.execute(
+            f"UPDATE plays SET {', '.join(set_clauses)} WHERE id = ?",
+            tuple(params),
+        )
+        await conn.commit()
+        return cursor.rowcount > 0
+
+    async def async_delete_play(self, play_id: int) -> bool:
+        """Delete a play entry by ID. Return True if a row was deleted."""
+        conn = self._require_conn()
+        cursor = await conn.execute("DELETE FROM plays WHERE id = ?", (play_id,))
+        await conn.commit()
+        return cursor.rowcount > 0

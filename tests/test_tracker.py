@@ -280,3 +280,64 @@ async def test_media_session_stop_cancels_unscrobbled_notification(
     assert len(scrobbled) == 0
 
     tracker.stop()
+
+
+async def test_youtube_video_requires_artist_title_pattern(hass: HomeAssistant) -> None:
+    """Normal YouTube videos are only tracked when title matches 'Artist - Title'."""
+    scrobbled: list[NormalizedPlayback] = []
+
+    async def _on_scrobble(playback: NormalizedPlayback, _played_at: datetime) -> None:
+        scrobbled.append(playback)
+
+    tracker = MusicTracker(
+        hass,
+        _on_scrobble,
+        TrackerConfig(min_play_seconds=5, dedup_cooldown_seconds=120, require_artist=True),
+    )
+
+    # Normal non-music YouTube video (even with channel name in artist) -> ignored
+    non_music = _make_playback(
+        entity_id="sensor.pixel_10_pro_xl_media_session",
+        title="How to build a smart home dashboard",
+        artist="Tech Channel",
+        content_type=None,
+        source_app="com.google.android.youtube",
+        source_id="com.google.android.youtube",
+    )
+    assert tracker.should_track(non_music) is False
+    await tracker.handle_playback(non_music)
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=10))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 0
+
+    # Music video on YouTube with 'Artist - Title' -> tracked and parsed
+    music_video = _make_playback(
+        entity_id="media_player.living_room_tv",
+        title="Daft Punk - Instant Crush",
+        artist=None,
+        content_type=None,
+        source_app="YouTube",
+        source_id="YouTube",
+    )
+    assert tracker.should_track(music_video) is True
+    await tracker.handle_playback(music_video)
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=17))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 1
+    assert scrobbled[0].artist == "Daft Punk"
+    assert scrobbled[0].title == "Instant Crush"
+
+    # YouTube Music tracks without 'Artist - Title' in title are still tracked normally
+    yt_music = _make_playback(
+        entity_id="sensor.pixel_10_pro_xl_media_session",
+        title="Money",
+        artist="Pink Floyd",
+        content_type=None,
+        source_app="YouTube Music",
+        source_id="com.google.android.apps.youtube.music",
+    )
+    assert tracker.should_track(yt_music) is True
+
+    tracker.stop()

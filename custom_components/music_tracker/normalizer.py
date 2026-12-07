@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -33,6 +34,46 @@ class NormalizedPlayback:
 _PLACEHOLDER_STRINGS: frozenset[str] = frozenset(
     {"null", "none", "unknown", "unavailable", "<unknown>"}
 )
+_ARTIST_TITLE_RE = re.compile(r"^(.+?)\s+[-–—]\s+(.+)$")
+_YOUTUBE_CAST_APP_ID = "233637de"
+
+
+def is_youtube_video_source(
+    source_app: str | None, source_id: str | None = None
+) -> bool:
+    """Return True if the source is standard YouTube (excluding YouTube Music)."""
+    candidates = [
+        val.strip().lower()
+        for val in (source_app, source_id)
+        if val and val.strip()
+    ]
+    if not candidates:
+        return False
+
+    for val in candidates:
+        if any(
+            token in val
+            for token in ("youtube music", "youtube.music", "youtubemusic", "ytmusic")
+        ):
+            return False
+
+    return any(
+        "youtube" in val or val == _YOUTUBE_CAST_APP_ID for val in candidates
+    )
+
+
+def parse_artist_title(raw_title: str | None) -> tuple[str, str] | None:
+    """Parse an 'Artist - Title' string into (artist, title) or return None."""
+    if not raw_title:
+        return None
+    match = _ARTIST_TITLE_RE.match(raw_title.strip())
+    if not match:
+        return None
+    artist = _clean_str(match.group(1))
+    title = _clean_str(match.group(2))
+    if not artist or not title:
+        return None
+    return artist, title
 
 
 def _clean_str(value: Any) -> str | None:

@@ -125,3 +125,60 @@ def test_period_start_calendar_alignment() -> None:
     assert month_utc == datetime(2026, 11, 30, 23, 0, 0, tzinfo=UTC).isoformat()
     assert year_utc == datetime(2025, 12, 31, 23, 0, 0, tzinfo=UTC).isoformat()
     assert all_utc is None
+
+
+async def test_database_list_update_and_delete_plays(tmp_path: Path) -> None:
+    """Plays can be listed, searched, updated, and deleted."""
+    db = MusicTrackerDatabase(tmp_path / "music_tracker.db")
+    await db.async_connect()
+
+    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    id1 = await db.async_record_play(
+        played_at=now - timedelta(minutes=10),
+        title="Wrong Title",
+        artist="Wrong Artist",
+        album=None,
+        duration_sec=180.0,
+        entity_id="media_player.living_room",
+        source_app="YouTube",
+    )
+    id2 = await db.async_record_play(
+        played_at=now,
+        title="Time",
+        artist="Pink Floyd",
+        album="Dark Side",
+        duration_sec=420.0,
+        entity_id="media_player.living_room",
+        source_app="Spotify",
+    )
+
+    entries, total = await db.async_get_plays(limit=10, offset=0)
+    assert total == 2
+    assert [e.id for e in entries] == [id2, id1]
+
+    filtered, filtered_total = await db.async_get_plays(search="Pink")
+    assert filtered_total == 1
+    assert filtered[0].id == id2
+
+    updated = await db.async_update_play(
+        id1,
+        title="Fixed Title",
+        artist="Fixed Artist",
+        album="Fixed Album",
+        duration_sec=200.0,
+        source_app="Spotify",
+        played_at=now + timedelta(minutes=5),
+    )
+    assert updated is True
+    assert await db.async_update_play(9999, title="Nope") is False
+
+    last = await db.async_get_last_played()
+    assert last is not None
+    assert last.title == "Fixed Title"
+    assert last.artist == "Fixed Artist"
+
+    assert await db.async_delete_play(id1) is True
+    assert await db.async_delete_play(id1) is False
+    assert await db.async_get_total_plays() == 1
+
+    await db.async_close()

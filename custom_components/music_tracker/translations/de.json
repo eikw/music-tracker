@@ -117,6 +117,50 @@
           "description": "Optionaler Zeitstempel zum Nachtragen."
         }
       }
+    },
+    "update_play": {
+      "name": "Log-Eintrag bearbeiten",
+      "description": "Aktualisiert einen vorhandenen Eintrag im Wiedergabe-Log.",
+      "fields": {
+        "play_id": {
+          "name": "Eintrags-ID",
+          "description": "Datenbank-ID des zu bearbeitenden Eintrags."
+        },
+        "title": {
+          "name": "Titel",
+          "description": "Korrigierter Songtitel."
+        },
+        "artist": {
+          "name": "Interpret",
+          "description": "Korrigierter Name des Interpreten."
+        },
+        "album": {
+          "name": "Album",
+          "description": "Korrigierter Name des Albums."
+        },
+        "duration_sec": {
+          "name": "Dauer (Sekunden)",
+          "description": "Korrigierte Spieldauer in Sekunden."
+        },
+        "source_name": {
+          "name": "Quelle",
+          "description": "Korrigierter Name der Wiedergabequelle."
+        },
+        "played_at": {
+          "name": "Gespielt am",
+          "description": "Optionaler korrigierter Zeitstempel."
+        }
+      }
+    },
+    "delete_play": {
+      "name": "Log-Eintrag löschen",
+      "description": "Löscht einen Eintrag dauerhaft aus dem Wiedergabe-Log.",
+      "fields": {
+        "play_id": {
+          "name": "Eintrags-ID",
+          "description": "Datenbank-ID des zu löschenden Eintrags."
+        }
+      }
     }
   },
   "exceptions": {
@@ -134,6 +178,9 @@
     },
     "database_error": {
       "message": "Beim Zugriff auf die Music-Tracker-Datenbank ist ein Fehler aufgetreten."
+    },
+    "play_not_found": {
+      "message": "Kein Log-Eintrag mit der ID {play_id} gefunden."
     }
   }
 }

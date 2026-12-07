@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -22,7 +22,11 @@ from .const import (
     SESSION_RESET_TIMEOUT_SECONDS,
     SHORT_TRACK_RATIO,
 )
-from .normalizer import NormalizedPlayback
+from .normalizer import (
+    NormalizedPlayback,
+    is_youtube_video_source,
+    parse_artist_title,
+)
 
 if TYPE_CHECKING:
     from homeassistant.core import CALLBACK_TYPE, HomeAssistant
@@ -80,8 +84,19 @@ class MusicTracker:
         """Build a normalized (artist, title) key for deduplication."""
         return ((artist or "").strip().lower(), title.strip().lower())
 
-    def should_track(self, playback: NormalizedPlayback) -> bool:
-        """Return True if the playback passes all configured filters."""
+    @staticmethod
+    def _resolve_playback(playback: NormalizedPlayback) -> NormalizedPlayback | None:
+        """Apply source-specific filtering/parsing (e.g. YouTube 'Artist - Title')."""
+        if is_youtube_video_source(playback.source_app, playback.source_id):
+            parsed = parse_artist_title(playback.title)
+            if parsed is None:
+                return None
+            artist, title = parsed
+            return replace(playback, artist=artist, title=title)
+        return playback
+
+    def _passes_filters(self, playback: NormalizedPlayback) -> bool:
+        """Return True if a resolved playback passes all configured filters."""
         if not playback.title:
             return False
 
@@ -103,7 +118,11 @@ class MusicTracker:
             return False
 
         if self.config.ignored_sources:
-            ignored_lower = {src.strip().lower() for src in self.config.ignored_sources if src.strip()}
+            ignored_lower = {
+                src.strip().lower()
+                for src in self.config.ignored_sources
+                if src.strip()
+            }
             candidates = {
                 val.strip().lower()
                 for val in (playback.source_app, playback.source_id)
@@ -113,6 +132,13 @@ class MusicTracker:
                 return False
 
         return True
+
+    def should_track(self, playback: NormalizedPlayback) -> bool:
+        """Return True if the playback passes all configured filters."""
+        resolved = self._resolve_playback(playback)
+        if resolved is None:
+            return False
+        return self._passes_filters(resolved)
 
     def _compute_threshold_seconds(self, playback: NormalizedPlayback) -> float:
         """Compute required playback duration before scrobbling."""
@@ -234,13 +260,15 @@ class MusicTracker:
                     self._pause_or_stop_session(paired_notif, playback.state_raw)
             return
 
-        if not self.should_track(playback) or not playback.title:
+        resolved = self._resolve_playback(playback)
+        if resolved is None or not resolved.title or not self._passes_filters(resolved):
             if existing is not None:
                 self._cancel_session_timers(existing)
                 self._sessions.pop(entity_id, None)
             return
 
-        track_key = self.normalize_track_key(playback.artist, playback.title)
+        track_key = self.normalize_track_key(resolved.artist, resolved.title)
+        playback = resolved
 
         if existing is not None and existing.track_key == track_key:
             # Cancel any pending idle-reset timer on resume

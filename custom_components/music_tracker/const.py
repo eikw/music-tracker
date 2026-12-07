@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "music_tracker"
 NAME: Final = "Music Tracker"
-VERSION: Final = "0.2.0"
+VERSION: Final = "0.2.1"
 
 DB_FILENAME: Final = "music_tracker.db"
 
@@ -70,9 +70,12 @@ KNOWN_ANDROID_APPS: Final[dict[str, str]] = {
 # Services
 SERVICE_GET_STATISTICS: Final = "get_statistics"
 SERVICE_LOG_PLAY: Final = "log_play"
+SERVICE_UPDATE_PLAY: Final = "update_play"
+SERVICE_DELETE_PLAY: Final = "delete_play"
 
 ATTR_PERIOD: Final = "period"
 ATTR_LIMIT: Final = "limit"
+ATTR_PLAY_ID: Final = "play_id"
 ATTR_TITLE: Final = "title"
 ATTR_ARTIST: Final = "artist"
 ATTR_ALBUM: Final = "album"

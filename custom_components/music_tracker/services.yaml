@@ -51,3 +51,49 @@ log_play:
       required: false
       selector:
         datetime:
+
+update_play:
+  fields:
+    play_id:
+      required: true
+      selector:
+        number:
+          min: 1
+          mode: box
+    title:
+      required: true
+      selector:
+        text:
+    artist:
+      required: false
+      selector:
+        text:
+    album:
+      required: false
+      selector:
+        text:
+    duration_sec:
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 14400
+          unit_of_measurement: "s"
+          mode: box
+    source_name:
+      required: false
+      selector:
+        text:
+    played_at:
+      required: false
+      selector:
+        datetime:
+
+delete_play:
+  fields:
+    play_id:
+      required: true
+      selector:
+        number:
+          min: 1
+          mode: box

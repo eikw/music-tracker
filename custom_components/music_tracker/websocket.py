@@ -15,6 +15,7 @@ from homeassistant.util import dt as dt_util
 from .const import DEFAULT_STATISTICS_LIMIT, DOMAIN, VALID_PERIODS
 
 if TYPE_CHECKING:
+    from .coordinator import MusicTrackerRuntimeData
     from .database import MusicTrackerDatabase
 
 
@@ -23,15 +24,24 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     """Register Music Tracker WebSocket commands."""
     websocket_api.async_register_command(hass, ws_get_catalog)
     websocket_api.async_register_command(hass, ws_get_statistics)
+    websocket_api.async_register_command(hass, ws_get_plays)
+    websocket_api.async_register_command(hass, ws_update_play)
+    websocket_api.async_register_command(hass, ws_delete_play)
+
+
+def _get_loaded_runtime(hass: HomeAssistant) -> MusicTrackerRuntimeData | None:
+    """Return the runtime data of the active loaded config entry, if any."""
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is ConfigEntryState.LOADED:
+            runtime: MusicTrackerRuntimeData = entry.runtime_data
+            return runtime
+    return None
 
 
 def _get_loaded_database(hass: HomeAssistant) -> MusicTrackerDatabase | None:
     """Return the database of the active loaded config entry, if any."""
-    for entry in hass.config_entries.async_entries(DOMAIN):
-        if entry.state is ConfigEntryState.LOADED:
-            db: MusicTrackerDatabase = entry.runtime_data.database
-            return db
-    return None
+    runtime = _get_loaded_runtime(hass)
+    return runtime.database if runtime is not None else None
 
 
 @ws_decorators.websocket_command(
@@ -100,3 +110,148 @@ async def ws_get_statistics(
             "top_areas": stats.top_areas,
         },
     )
+
+
+@ws_decorators.websocket_command(
+    {
+        vol.Required("type"): "music_tracker/plays",
+        vol.Optional("limit", default=50): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=200)
+        ),
+        vol.Optional("offset", default=0): vol.All(
+            vol.Coerce(int), vol.Range(min=0)
+        ),
+        vol.Optional("search"): vol.Any(str, None),
+    }
+)
+@ws_decorators.async_response
+async def ws_get_plays(
+    hass: HomeAssistant,
+    connection: ws_connection.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return paginated play log entries."""
+    database = _get_loaded_database(hass)
+    if database is None:
+        connection.send_error(msg["id"], "not_loaded", "Music Tracker is not loaded")
+        return
+
+    entries, total = await database.async_get_plays(
+        limit=msg["limit"],
+        offset=msg["offset"],
+        search=msg.get("search"),
+    )
+    connection.send_result(
+        msg["id"],
+        {
+            "total": total,
+            "plays": [
+                {
+                    "id": entry.id,
+                    "played_at": entry.played_at,
+                    "title": entry.title,
+                    "artist": entry.artist,
+                    "album": entry.album,
+                    "duration_sec": entry.duration_sec,
+                    "entity_id": entry.entity_id,
+                    "source_app": entry.source_app,
+                    "is_manual": entry.is_manual,
+                    "device_name": entry.device_name,
+                    "area_name": entry.area_name,
+                }
+                for entry in entries
+            ],
+        },
+    )
+
+
+@ws_decorators.websocket_command(
+    {
+        vol.Required("type"): "music_tracker/update_play",
+        vol.Required("play_id"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+        vol.Required("title"): str,
+        vol.Optional("artist"): vol.Any(str, None),
+        vol.Optional("album"): vol.Any(str, None),
+        vol.Optional("duration_sec"): vol.Any(
+            vol.All(vol.Coerce(float), vol.Range(min=1.0, max=86400.0)), None
+        ),
+        vol.Optional("source_app"): vol.Any(str, None),
+        vol.Optional("played_at"): vol.Any(str, None),
+    }
+)
+@ws_decorators.async_response
+async def ws_update_play(
+    hass: HomeAssistant,
+    connection: ws_connection.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Update an existing play entry and refresh sensors."""
+    runtime = _get_loaded_runtime(hass)
+    if runtime is None:
+        connection.send_error(msg["id"], "not_loaded", "Music Tracker is not loaded")
+        return
+
+    title = msg["title"].strip()
+    if not title:
+        connection.send_error(msg["id"], "invalid_title", "Title cannot be empty")
+        return
+
+    played_at = None
+    raw_played_at = msg.get("played_at")
+    if raw_played_at:
+        played_at = dt_util.parse_datetime(str(raw_played_at))
+        if played_at is None:
+            connection.send_error(
+                msg["id"], "invalid_played_at", "Invalid played_at timestamp"
+            )
+            return
+        if played_at.tzinfo is None:
+            played_at = played_at.replace(tzinfo=dt_util.get_default_time_zone())
+
+    raw_artist = msg.get("artist")
+    raw_album = msg.get("album")
+    raw_source = msg.get("source_app")
+    raw_duration = msg.get("duration_sec")
+
+    updated = await runtime.database.async_update_play(
+        msg["play_id"],
+        title=title,
+        artist=raw_artist.strip() if isinstance(raw_artist, str) and raw_artist.strip() else None,
+        album=raw_album.strip() if isinstance(raw_album, str) and raw_album.strip() else None,
+        duration_sec=float(raw_duration) if raw_duration is not None else None,
+        source_app=raw_source.strip() if isinstance(raw_source, str) and raw_source.strip() else None,
+        played_at=played_at,
+    )
+    if not updated:
+        connection.send_error(msg["id"], "not_found", "Play entry not found")
+        return
+
+    await runtime.coordinator.async_refresh()
+    connection.send_result(msg["id"], {"updated": True})
+
+
+@ws_decorators.websocket_command(
+    {
+        vol.Required("type"): "music_tracker/delete_play",
+        vol.Required("play_id"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+    }
+)
+@ws_decorators.async_response
+async def ws_delete_play(
+    hass: HomeAssistant,
+    connection: ws_connection.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Delete a play entry by ID and refresh sensors."""
+    runtime = _get_loaded_runtime(hass)
+    if runtime is None:
+        connection.send_error(msg["id"], "not_loaded", "Music Tracker is not loaded")
+        return
+
+    deleted = await runtime.database.async_delete_play(msg["play_id"])
+    if not deleted:
+        connection.send_error(msg["id"], "not_found", "Play entry not found")
+        return
+
+    await runtime.coordinator.async_refresh()
+    connection.send_result(msg["id"], {"deleted": True})

@@ -1137,3 +1137,693 @@ if (!window.customCards.some((card) => card.type === STATS_CARD_TAG)) {
     description: "Konfigurierbare Statistik-Karte für verschiedene Zeiträume (Top-Künstler, Songs, Alben, Geräte & Räume).",
   });
 }
+
+const LOG_CARD_TAG = "music-tracker-log-card";
+const LOG_EDITOR_TAG = "music-tracker-log-card-editor";
+
+function formatLocalDateTime(isoStr) {
+  if (!isoStr) return "";
+  const dt = new Date(isoStr);
+  if (Number.isNaN(dt.getTime())) return isoStr;
+  return dt.toLocaleString("de-DE", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function toLocalDateTimeInput(isoStr) {
+  if (!isoStr) return "";
+  const dt = new Date(isoStr);
+  if (Number.isNaN(dt.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+}
+
+class MusicTrackerLogCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = {
+      title: "Wiedergabe-Verlauf",
+      limit: 15,
+    };
+    this._hass = null;
+    this._plays = [];
+    this._total = 0;
+    this._offset = 0;
+    this._search = "";
+    this._searchTimer = null;
+    this._editingId = null;
+    this._confirmDeleteId = null;
+    this._loading = false;
+    this._busy = false;
+    this._lastTriggerKey = null;
+    this._rendered = false;
+  }
+
+  static getStubConfig() {
+    return {
+      title: "Wiedergabe-Verlauf",
+      limit: 15,
+    };
+  }
+
+  static getConfigElement() {
+    return document.createElement(LOG_EDITOR_TAG);
+  }
+
+  setConfig(config) {
+    const rawLimit = Number(config?.limit);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(100, Math.max(5, Math.round(rawLimit)))
+      : 15;
+    this._config = {
+      title: config?.title ?? "Wiedergabe-Verlauf",
+      limit,
+    };
+    this._offset = 0;
+    this._render();
+    this._updateHeader();
+    if (this._hass) {
+      this._fetchPlays();
+    }
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!hass) return;
+
+    const todayState = hass.states["sensor.music_tracker_plays_today"]?.state ?? "";
+    const lastState = hass.states["sensor.music_tracker_last_played"]?.state ?? "";
+    const triggerKey = `${todayState}|${lastState}`;
+
+    if (this._lastTriggerKey !== triggerKey) {
+      this._lastTriggerKey = triggerKey;
+      this._fetchPlays();
+    }
+  }
+
+  getCardSize() {
+    return 6;
+  }
+
+  _getEl(id) {
+    return this.shadowRoot?.getElementById(id) || null;
+  }
+
+  _setStatus(message, isError = false) {
+    const el = this._getEl("log-status");
+    if (!el) return;
+    el.textContent = message || "";
+    el.className = isError ? "status error" : "status success";
+    if (message) {
+      window.setTimeout(() => {
+        if (el.textContent === message) {
+          el.textContent = "";
+          el.className = "status";
+        }
+      }, 3500);
+    }
+  }
+
+  _updateHeader() {
+    const titleEl = this._getEl("log-title");
+    if (titleEl) {
+      titleEl.textContent = this._config.title;
+    }
+  }
+
+  async _fetchPlays() {
+    if (!this._hass || this._loading) return;
+    this._loading = true;
+    try {
+      const payload = {
+        type: "music_tracker/plays",
+        limit: this._config.limit,
+        offset: this._offset,
+      };
+      if (this._search.trim()) {
+        payload.search = this._search.trim();
+      }
+      const res = await this._hass.callWS(payload);
+      this._plays = res?.plays || [];
+      this._total = Number(res?.total || 0);
+      this._renderList();
+    } catch (err) {
+      console.warn("Music Tracker plays fetch failed:", err);
+      this._setStatus(err?.message || "Fehler beim Laden des Verlaufs.", true);
+    } finally {
+      this._loading = false;
+    }
+  }
+
+  async _saveEdit(playId, formEl) {
+    if (!this._hass || this._busy) return;
+    const titleVal = formEl.querySelector('[data-field="title"]')?.value.trim() || "";
+    if (!titleVal) {
+      this._setStatus("Bitte einen Titel eingeben.", true);
+      return;
+    }
+
+    const artistVal = formEl.querySelector('[data-field="artist"]')?.value.trim() || null;
+    const albumVal = formEl.querySelector('[data-field="album"]')?.value.trim() || null;
+    const durationRaw = formEl.querySelector('[data-field="duration"]')?.value.trim() || "";
+    const durationSec = durationRaw ? parseDurationToSeconds(durationRaw) : null;
+    if (durationRaw && durationSec === null) {
+      this._setStatus("Ungültige Dauer (z. B. 3:45 oder 225).", true);
+      return;
+    }
+    const sourceVal = formEl.querySelector('[data-field="source"]')?.value.trim() || null;
+    const playedAtRaw = formEl.querySelector('[data-field="played_at"]')?.value || "";
+    let playedAtIso = null;
+    if (playedAtRaw) {
+      const dt = new Date(playedAtRaw);
+      if (Number.isNaN(dt.getTime())) {
+        this._setStatus("Ungültiges Datum/Uhrzeit.", true);
+        return;
+      }
+      playedAtIso = dt.toISOString();
+    }
+
+    this._busy = true;
+    try {
+      await this._hass.callWS({
+        type: "music_tracker/update_play",
+        play_id: playId,
+        title: titleVal,
+        artist: artistVal,
+        album: albumVal,
+        duration_sec: durationSec,
+        source_app: sourceVal,
+        played_at: playedAtIso,
+      });
+      this._editingId = null;
+      this._setStatus("Eintrag aktualisiert.");
+      await this._fetchPlays();
+    } catch (err) {
+      this._setStatus(err?.message || "Fehler beim Aktualisieren.", true);
+    } finally {
+      this._busy = false;
+    }
+  }
+
+  async _deletePlay(playId) {
+    if (!this._hass || this._busy) return;
+    this._busy = true;
+    try {
+      await this._hass.callWS({
+        type: "music_tracker/delete_play",
+        play_id: playId,
+      });
+      this._confirmDeleteId = null;
+      if (this._editingId === playId) {
+        this._editingId = null;
+      }
+      if (this._plays.length === 1 && this._offset > 0) {
+        this._offset = Math.max(0, this._offset - this._config.limit);
+      }
+      this._setStatus("Eintrag gelöscht.");
+      await this._fetchPlays();
+    } catch (err) {
+      this._setStatus(err?.message || "Fehler beim Löschen.", true);
+    } finally {
+      this._busy = false;
+    }
+  }
+
+  _buildEditForm(entry) {
+    const form = document.createElement("div");
+    form.className = "edit-form";
+
+    const mkInput = (labelText, field, value, type = "text", placeholder = "") => {
+      const wrap = document.createElement("label");
+      wrap.className = "edit-field";
+      const lbl = document.createElement("span");
+      lbl.textContent = labelText;
+      const inp = document.createElement("input");
+      inp.type = type;
+      inp.dataset.field = field;
+      inp.value = value ?? "";
+      if (placeholder) inp.placeholder = placeholder;
+      wrap.appendChild(lbl);
+      wrap.appendChild(inp);
+      return wrap;
+    };
+
+    const grid = document.createElement("div");
+    grid.className = "edit-grid";
+    grid.appendChild(mkInput("Titel *", "title", entry.title));
+    grid.appendChild(mkInput("Interpret", "artist", entry.artist || ""));
+    grid.appendChild(mkInput("Album", "album", entry.album || ""));
+    grid.appendChild(
+      mkInput("Dauer (mm:ss oder s)", "duration", formatSeconds(entry.duration_sec), "text", "z. B. 3:45")
+    );
+    grid.appendChild(mkInput("Quelle", "source", entry.source_app || ""));
+    grid.appendChild(
+      mkInput("Gespielt am", "played_at", toLocalDateTimeInput(entry.played_at), "datetime-local")
+    );
+    form.appendChild(grid);
+
+    const actions = document.createElement("div");
+    actions.className = "edit-actions";
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "btn btn-primary";
+    saveBtn.textContent = "Speichern";
+    saveBtn.addEventListener("click", () => this._saveEdit(entry.id, form));
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn";
+    cancelBtn.textContent = "Abbrechen";
+    cancelBtn.addEventListener("click", () => {
+      this._editingId = null;
+      this._renderList();
+    });
+
+    actions.appendChild(saveBtn);
+    actions.appendChild(cancelBtn);
+    form.appendChild(actions);
+    return form;
+  }
+
+  _renderList() {
+    const listEl = this._getEl("log-list");
+    const pagerEl = this._getEl("log-pager");
+    if (!listEl || !pagerEl) return;
+
+    if (this._plays.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "empty";
+      empty.textContent = this._search.trim()
+        ? "Keine passenden Einträge gefunden."
+        : "Noch keine Einträge im Verlauf.";
+      listEl.replaceChildren(empty);
+      pagerEl.replaceChildren();
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const entry of this._plays) {
+      const card = document.createElement("div");
+      card.className = "log-item";
+
+      const mainRow = document.createElement("div");
+      mainRow.className = "log-main";
+
+      const info = document.createElement("div");
+      info.className = "log-info";
+
+      const titleLine = document.createElement("div");
+      titleLine.className = "log-title-line";
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "track-title";
+      titleSpan.textContent = entry.title;
+      titleLine.appendChild(titleSpan);
+      if (entry.artist) {
+        const artistSpan = document.createElement("span");
+        artistSpan.className = "track-artist";
+        artistSpan.textContent = ` · ${entry.artist}`;
+        titleLine.appendChild(artistSpan);
+      }
+      info.appendChild(titleLine);
+
+      const metaParts = [formatLocalDateTime(entry.played_at)];
+      if (entry.album) metaParts.push(entry.album);
+      if (entry.duration_sec) metaParts.push(formatSeconds(entry.duration_sec));
+      const sourceLabel = entry.source_app || entry.device_name || entry.entity_id;
+      if (sourceLabel) metaParts.push(sourceLabel);
+
+      const metaLine = document.createElement("div");
+      metaLine.className = "log-meta";
+      metaLine.textContent = metaParts.join(" · ");
+      info.appendChild(metaLine);
+
+      const btns = document.createElement("div");
+      btns.className = "log-actions";
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "icon-btn";
+      editBtn.title = "Bearbeiten";
+      editBtn.textContent = "✏️";
+      editBtn.addEventListener("click", () => {
+        this._confirmDeleteId = null;
+        this._editingId = this._editingId === entry.id ? null : entry.id;
+        this._renderList();
+      });
+      btns.appendChild(editBtn);
+
+      if (this._confirmDeleteId === entry.id) {
+        const confirmBtn = document.createElement("button");
+        confirmBtn.type = "button";
+        confirmBtn.className = "btn btn-danger";
+        confirmBtn.textContent = "Löschen?";
+        confirmBtn.addEventListener("click", () => this._deletePlay(entry.id));
+
+        const cancelDelBtn = document.createElement("button");
+        cancelDelBtn.type = "button";
+        cancelDelBtn.className = "btn";
+        cancelDelBtn.textContent = "Nein";
+        cancelDelBtn.addEventListener("click", () => {
+          this._confirmDeleteId = null;
+          this._renderList();
+        });
+        btns.appendChild(confirmBtn);
+        btns.appendChild(cancelDelBtn);
+      } else {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "icon-btn";
+        delBtn.title = "Löschen";
+        delBtn.textContent = "🗑️";
+        delBtn.addEventListener("click", () => {
+          this._editingId = null;
+          this._confirmDeleteId = entry.id;
+          this._renderList();
+        });
+        btns.appendChild(delBtn);
+      }
+
+      mainRow.appendChild(info);
+      mainRow.appendChild(btns);
+      card.appendChild(mainRow);
+
+      if (this._editingId === entry.id) {
+        card.appendChild(this._buildEditForm(entry));
+      }
+
+      frag.appendChild(card);
+    }
+
+    listEl.replaceChildren(frag);
+
+    const totalPages = Math.max(1, Math.ceil(this._total / this._config.limit));
+    const currentPage = Math.floor(this._offset / this._config.limit) + 1;
+    if (totalPages > 1) {
+      const prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = "btn";
+      prevBtn.textContent = "Zurück";
+      prevBtn.disabled = this._offset <= 0;
+      prevBtn.addEventListener("click", () => {
+        this._offset = Math.max(0, this._offset - this._config.limit);
+        this._fetchPlays();
+      });
+
+      const pageInfo = document.createElement("span");
+      pageInfo.className = "page-info";
+      pageInfo.textContent = `Seite ${currentPage} / ${totalPages} (${this._total})`;
+
+      const nextBtn = document.createElement("button");
+      nextBtn.type = "button";
+      nextBtn.className = "btn";
+      nextBtn.textContent = "Weiter";
+      nextBtn.disabled = this._offset + this._config.limit >= this._total;
+      nextBtn.addEventListener("click", () => {
+        this._offset += this._config.limit;
+        this._fetchPlays();
+      });
+
+      pagerEl.replaceChildren(prevBtn, pageInfo, nextBtn);
+    } else {
+      const countInfo = document.createElement("span");
+      countInfo.className = "page-info";
+      countInfo.textContent = `${this._total} Einträge`;
+      pagerEl.replaceChildren(countInfo);
+    }
+  }
+
+  _render() {
+    if (this._rendered) return;
+    this._rendered = true;
+
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host {
+          display: block;
+        }
+        ha-card {
+          padding: 16px;
+        }
+        .header {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          margin-bottom: 12px;
+        }
+        .title {
+          font-size: 1.15rem;
+          font-weight: 600;
+          color: var(--primary-text-color);
+          margin: 0;
+        }
+        .search-input {
+          padding: 6px 10px;
+          border-radius: 8px;
+          border: 1px solid var(--divider-color, rgba(127, 127, 127, 0.35));
+          background: var(--card-background-color, transparent);
+          color: var(--primary-text-color);
+          font-size: 0.85rem;
+          font-family: inherit;
+          min-width: 180px;
+        }
+        .status {
+          min-height: 18px;
+          font-size: 0.82rem;
+          margin-bottom: 8px;
+        }
+        .status.success {
+          color: var(--success-color, #2e7d32);
+        }
+        .status.error {
+          color: var(--error-color, #c62828);
+        }
+        .log-list {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .log-item {
+          padding: 10px 12px;
+          border-radius: 10px;
+          background: var(--secondary-background-color, rgba(127, 127, 127, 0.08));
+        }
+        .log-main {
+          display: flex;
+          align-items: flex-start;
+          justify-content: space-between;
+          gap: 10px;
+        }
+        .log-info {
+          min-width: 0;
+          flex: 1;
+        }
+        .log-title-line {
+          font-size: 0.92rem;
+          color: var(--primary-text-color);
+          word-break: break-word;
+        }
+        .track-title {
+          font-weight: 600;
+        }
+        .track-artist {
+          color: var(--secondary-text-color);
+        }
+        .log-meta {
+          margin-top: 3px;
+          font-size: 0.78rem;
+          color: var(--secondary-text-color);
+          word-break: break-word;
+        }
+        .log-actions {
+          display: flex;
+          align-items: center;
+          gap: 4px;
+          flex-shrink: 0;
+        }
+        .icon-btn {
+          border: none;
+          background: transparent;
+          cursor: pointer;
+          padding: 4px 6px;
+          border-radius: 6px;
+          font-size: 0.95rem;
+          line-height: 1;
+        }
+        .icon-btn:hover {
+          background: rgba(127, 127, 127, 0.15);
+        }
+        .btn {
+          padding: 5px 10px;
+          border-radius: 6px;
+          border: 1px solid var(--divider-color, rgba(127, 127, 127, 0.35));
+          background: transparent;
+          color: var(--primary-text-color);
+          font-size: 0.8rem;
+          font-family: inherit;
+          cursor: pointer;
+        }
+        .btn:disabled {
+          opacity: 0.45;
+          cursor: default;
+        }
+        .btn-primary {
+          background: var(--primary-color);
+          border-color: var(--primary-color);
+          color: var(--text-primary-color, #fff);
+          font-weight: 600;
+        }
+        .btn-danger {
+          background: var(--error-color, #c62828);
+          border-color: var(--error-color, #c62828);
+          color: #fff;
+          font-weight: 600;
+        }
+        .edit-form {
+          margin-top: 10px;
+          padding-top: 10px;
+          border-top: 1px solid var(--divider-color, rgba(127, 127, 127, 0.25));
+        }
+        .edit-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+          gap: 8px;
+        }
+        .edit-field {
+          display: flex;
+          flex-direction: column;
+          gap: 3px;
+          font-size: 0.76rem;
+          color: var(--secondary-text-color);
+        }
+        .edit-field input {
+          padding: 6px 8px;
+          border-radius: 6px;
+          border: 1px solid var(--divider-color, rgba(127, 127, 127, 0.35));
+          background: var(--card-background-color, transparent);
+          color: var(--primary-text-color);
+          font-size: 0.85rem;
+          font-family: inherit;
+        }
+        .edit-actions {
+          display: flex;
+          gap: 8px;
+          margin-top: 10px;
+        }
+        .pager {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          margin-top: 12px;
+        }
+        .page-info {
+          font-size: 0.8rem;
+          color: var(--secondary-text-color);
+        }
+        .empty {
+          margin: 8px 0;
+          color: var(--secondary-text-color);
+          font-size: 0.9rem;
+        }
+      </style>
+      <ha-card>
+        <div class="header">
+          <h2 id="log-title" class="title"></h2>
+          <input id="log-search" class="search-input" type="search" placeholder="Suchen…" />
+        </div>
+        <div id="log-status" class="status"></div>
+        <div id="log-list" class="log-list"></div>
+        <div id="log-pager" class="pager"></div>
+      </ha-card>
+    `;
+
+    const searchInput = this._getEl("log-search");
+    if (searchInput) {
+      searchInput.addEventListener("input", () => {
+        window.clearTimeout(this._searchTimer);
+        this._searchTimer = window.setTimeout(() => {
+          this._search = searchInput.value;
+          this._offset = 0;
+          this._fetchPlays();
+        }, 250);
+      });
+    }
+  }
+}
+
+class MusicTrackerLogCardEditor extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = { title: "Wiedergabe-Verlauf", limit: 15 };
+    this._rendered = false;
+  }
+
+  setConfig(config) {
+    this._config = {
+      title: config?.title ?? "Wiedergabe-Verlauf",
+      limit: config?.limit ?? 15,
+    };
+    this._render();
+    const titleEl = this.shadowRoot.getElementById("ed-title");
+    const limitEl = this.shadowRoot.getElementById("ed-limit");
+    if (titleEl) titleEl.value = this._config.title;
+    if (limitEl) limitEl.value = String(this._config.limit);
+  }
+
+  _emitChange() {
+    const titleEl = this.shadowRoot.getElementById("ed-title");
+    const limitEl = this.shadowRoot.getElementById("ed-limit");
+    const limitNum = Number(limitEl?.value);
+    const detail = {
+      config: {
+        ...this._config,
+        title: titleEl?.value ?? "Wiedergabe-Verlauf",
+        limit: Number.isFinite(limitNum) ? Math.min(100, Math.max(5, Math.round(limitNum))) : 15,
+      },
+    };
+    this.dispatchEvent(new CustomEvent("config-changed", { detail, bubbles: true, composed: true }));
+  }
+
+  _render() {
+    if (this._rendered) return;
+    this._rendered = true;
+    this.shadowRoot.innerHTML = `
+      <style>
+        .editor { display: flex; flex-direction: column; gap: 12px; padding: 8px 0; }
+        label { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; color: var(--primary-text-color); }
+        input { padding: 8px; border-radius: 6px; border: 1px solid var(--divider-color, #ccc); background: var(--card-background-color, transparent); color: var(--primary-text-color); }
+      </style>
+      <div class="editor">
+        <label>Kartentitel<input id="ed-title" type="text" /></label>
+        <label>Einträge pro Seite (5–100)<input id="ed-limit" type="number" min="5" max="100" /></label>
+      </div>
+    `;
+    this.shadowRoot.querySelectorAll("input").forEach((el) => {
+      el.addEventListener("input", () => this._emitChange());
+    });
+  }
+}
+
+if (!customElements.get(LOG_CARD_TAG)) {
+  customElements.define(LOG_CARD_TAG, MusicTrackerLogCard);
+}
+if (!customElements.get(LOG_EDITOR_TAG)) {
+  customElements.define(LOG_EDITOR_TAG, MusicTrackerLogCardEditor);
+}
+
+if (!window.customCards.some((card) => card.type === LOG_CARD_TAG)) {
+  window.customCards.push({
+    type: LOG_CARD_TAG,
+    name: "Music Tracker Verlauf",
+    description: "Zeigt das Wiedergabe-Log mit Suchfunktion sowie Bearbeiten- und Lösch-Möglichkeit.",
+  });
+}
