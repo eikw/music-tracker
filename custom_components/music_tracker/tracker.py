@@ -24,8 +24,8 @@ from .const import (
 )
 from .normalizer import (
     NormalizedPlayback,
-    is_youtube_video_source,
     parse_artist_title,
+    requires_artist_title_pattern,
 )
 
 if TYPE_CHECKING:
@@ -87,7 +87,7 @@ class MusicTracker:
     @staticmethod
     def _resolve_playback(playback: NormalizedPlayback) -> NormalizedPlayback | None:
         """Apply source-specific filtering/parsing (e.g. YouTube 'Artist - Title')."""
-        if is_youtube_video_source(playback.source_app, playback.source_id):
+        if requires_artist_title_pattern(playback):
             parsed = parse_artist_title(playback.title)
             if parsed is None:
                 return None

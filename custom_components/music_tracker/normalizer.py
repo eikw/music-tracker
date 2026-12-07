@@ -36,12 +36,26 @@ _PLACEHOLDER_STRINGS: frozenset[str] = frozenset(
 )
 _ARTIST_TITLE_RE = re.compile(r"^(.+?)\s+[-–—]\s+(.+)$")
 _YOUTUBE_CAST_APP_ID = "233637de"
+_BROWSER_SOURCE_RE = re.compile(
+    r"(?:^|[^a-z0-9])(chrome|chromium|firefox|msedge|microsoft\s+edge|brave|opera|vivaldi|safari|waterfox|librewolf|zen)(?:$|[^a-z0-9])",
+    re.IGNORECASE,
+)
 
 
 def is_youtube_video_source(
-    source_app: str | None, source_id: str | None = None
+    source_app: str | None,
+    source_id: str | None = None,
+    content_id: str | None = None,
 ) -> bool:
     """Return True if the source is standard YouTube (excluding YouTube Music)."""
+    if content_id:
+        cid_lower = content_id.strip().lower()
+        if (
+            ("youtube.com" in cid_lower or "youtu.be" in cid_lower)
+            and "music.youtube.com" not in cid_lower
+        ):
+            return True
+
     candidates = [
         val.strip().lower()
         for val in (source_app, source_id)
@@ -62,6 +76,29 @@ def is_youtube_video_source(
     )
 
 
+def is_browser_source(
+    source_app: str | None, source_id: str | None = None
+) -> bool:
+    """Return True if the source appears to be a desktop web browser."""
+    return any(
+        bool(val and _BROWSER_SOURCE_RE.search(val.strip()))
+        for val in (source_app, source_id)
+    )
+
+
+def requires_artist_title_pattern(playback: NormalizedPlayback) -> bool:
+    """Return True if playback comes from YouTube or an unlabelled browser tab."""
+    if is_youtube_video_source(
+        playback.source_app, playback.source_id, playback.content_id
+    ):
+        return True
+
+    if is_browser_source(playback.source_app, playback.source_id):
+        return playback.content_type != "music" and not playback.album
+
+    return False
+
+
 def parse_artist_title(raw_title: str | None) -> tuple[str, str] | None:
     """Parse an 'Artist - Title' string into (artist, title) or return None."""
     if not raw_title:
@@ -72,6 +109,8 @@ def parse_artist_title(raw_title: str | None) -> tuple[str, str] | None:
     artist = _clean_str(match.group(1))
     title = _clean_str(match.group(2))
     if not artist or not title:
+        return None
+    if artist.lower() == "youtube" or title.lower() == "youtube":
         return None
     return artist, title
 

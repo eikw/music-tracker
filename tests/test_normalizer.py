@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.core import State
 
 from custom_components.music_tracker.normalizer import (
+    is_browser_source,
     is_last_notification_sensor,
     is_media_session_sensor,
     is_youtube_video_source,
@@ -222,3 +223,8 @@ def test_youtube_source_detection_and_title_parsing() -> None:
     assert parse_artist_title("Spider-Man Gameplay Part 1") is None
     assert parse_artist_title("Meine neue Küche | Vlog #12") is None
     assert parse_artist_title("null - Some Title") is None
+    assert parse_artist_title("How to build a desk - YouTube") is None
+
+    assert is_browser_source("chrome.exe", "chrome.exe") is True
+    assert is_browser_source("Mozilla Firefox", None) is True
+    assert is_browser_source("Spotify.exe", None) is False

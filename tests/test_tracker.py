@@ -340,4 +340,52 @@ async def test_youtube_video_requires_artist_title_pattern(hass: HomeAssistant) 
     )
     assert tracker.should_track(yt_music) is True
 
+    # Desktop browser playing normal YouTube video (no album, no music content_type) -> ignored
+    desktop_yt_video = _make_playback(
+        entity_id="media_player.buro_desktop_medien",
+        title="React Tutorial for Beginners",
+        artist="Tech Channel",
+        album=None,
+        content_type=None,
+        source_app="chrome.exe",
+        source_id="chrome.exe",
+    )
+    assert tracker.should_track(desktop_yt_video) is False
+
+    # Desktop browser playing YouTube video with '- YouTube' suffix -> ignored
+    desktop_yt_suffix = _make_playback(
+        entity_id="media_player.buro_desktop_medien",
+        title="How to build a desk - YouTube",
+        artist="DIY",
+        album=None,
+        content_type=None,
+        source_app="Google Chrome",
+        source_id="Google Chrome",
+    )
+    assert tracker.should_track(desktop_yt_suffix) is False
+
+    # Desktop browser playing music video with 'Artist - Title' -> tracked
+    desktop_yt_music_video = _make_playback(
+        entity_id="media_player.buro_desktop_medien",
+        title="Pink Floyd - Comfortably Numb",
+        artist="PinkFloydVEVO",
+        album=None,
+        content_type=None,
+        source_app="msedge.exe",
+        source_id="msedge.exe",
+    )
+    assert tracker.should_track(desktop_yt_music_video) is True
+
+    # Desktop browser playing YouTube Music / Spotify Web (album present) -> tracked normally
+    desktop_browser_album = _make_playback(
+        entity_id="media_player.buro_desktop_medien",
+        title="Time",
+        artist="Pink Floyd",
+        album="The Dark Side of the Moon",
+        content_type=None,
+        source_app="chrome.exe",
+        source_id="chrome.exe",
+    )
+    assert tracker.should_track(desktop_browser_album) is True
+
     tracker.stop()
