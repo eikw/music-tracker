@@ -376,6 +376,18 @@ async def test_youtube_video_requires_artist_title_pattern(hass: HomeAssistant) 
     )
     assert tracker.should_track(desktop_yt_music_video) is True
 
+    # Desktop browser playing normal YouTube video (no album, even if content_type=='music') -> ignored
+    desktop_yt_music_ct = _make_playback(
+        entity_id="media_player.buro_desktop_medien",
+        title="UPDATE ZUR PAARTHERAPIE auf unserem Kanal",
+        artist="eliasundmickaVOD",
+        album=None,
+        content_type="music",
+        source_app="chrome.exe",
+        source_id="chrome.exe",
+    )
+    assert tracker.should_track(desktop_yt_music_ct) is False
+
     # Desktop browser playing YouTube Music / Spotify Web (album present) -> tracked normally
     desktop_browser_album = _make_playback(
         entity_id="media_player.buro_desktop_medien",

@@ -48,7 +48,7 @@ _KNOWN_MEDIA_PLAYER_APPS: dict[str, str] = {
 _ARTIST_TITLE_RE = re.compile(r"^(.+?)\s+[-–—]\s+(.+)$")
 _YOUTUBE_CAST_APP_ID = "233637de"
 _BROWSER_SOURCE_RE = re.compile(
-    r"(?:^|[^a-z0-9])(chrome|chromium|firefox|msedge|microsoft\s+edge|brave|opera|vivaldi|safari|waterfox|librewolf|zen)(?:$|[^a-z0-9])",
+    r"(?:^|[^a-z0-9])(chrome|chromium|firefox|msedge|microsoft\s+edge|edge|brave|opera|vivaldi|safari|waterfox|librewolf|zen|arc|floorp|thorium|browser)(?:$|[^a-z0-9])",
     re.IGNORECASE,
 )
 _FEATURED_PAREN_RE = re.compile(
@@ -332,9 +332,49 @@ def requires_artist_title_pattern(playback: NormalizedPlayback) -> bool:
         return True
 
     if is_browser_source(playback.source_app, playback.source_id):
-        return playback.content_type != "music" and not playback.album
+        return not playback.album
 
     return False
+
+
+_VIDEO_TITLE_HINT_RE = re.compile(
+    r"(?:\b(?:kanal|vod|vlog|gameplay|reaction|livestream|podcast|folge|episode|unboxing|tutorial|let'?s\s+play|update\s+zur)\b|\b(?:part|teil)\s*\d+\b)",
+    re.IGNORECASE,
+)
+_ALL_CAPS_WORDS_RE = re.compile(r"\b[A-ZÄÖÜ]{3,}(?:[\s,]+[A-ZÄÖÜ]{3,})+\b")
+_CHANNEL_ARTIST_SUFFIX_RE = re.compile(
+    r"(?:vod|tv|lp|gaming|channel|kanal|clips)$",
+    re.IGNORECASE,
+)
+
+
+def compute_metadata_confidence(
+    title: str | None,
+    artist: str | None,
+    *,
+    album: str | None = None,
+    duration_sec: float | None = None,
+    source_app: str | None = None,
+) -> float:
+    """Estimate confidence that an unidentified playback is an actual music track."""
+    if source_app is not None or album:
+        return 1.0
+
+    conf = 1.0
+    if duration_sec is not None and duration_sec > 900:
+        conf -= 0.60
+
+    if title:
+        stripped_title = title.strip()
+        if _VIDEO_TITLE_HINT_RE.search(stripped_title):
+            conf -= 0.60
+        if _ALL_CAPS_WORDS_RE.search(stripped_title) or stripped_title.endswith(("...", "…")):
+            conf -= 0.55
+
+    if artist and _CHANNEL_ARTIST_SUFFIX_RE.search(artist.strip()):
+        conf -= 0.55
+
+    return round(max(0.0, min(1.0, conf)), 2)
 
 
 def clean_video_title(title: str) -> str:

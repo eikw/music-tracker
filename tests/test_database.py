@@ -345,4 +345,30 @@ async def test_database_low_confidence_flag_statistics_and_manual_edit(
     assert second_entry.needs_review is False
     assert second_entry.primary_artist == "Zeal & Ador"
 
+    # Unidentified desktop playback with YouTube-style video metadata is flagged
+    yt_id_1 = await db.async_record_play(
+        played_at=now + timedelta(minutes=10),
+        title="REVED, AHHHHHH...",
+        artist="Jay Jay Riddle",
+        album=None,
+        duration_sec=1339.0,
+        entity_id="media_player.desktop",
+        source_app=None,
+    )
+    yt_id_2 = await db.async_record_play(
+        played_at=now + timedelta(minutes=15),
+        title="UPDATE ZUR PAARTHERAPIE auf unserem Kanal",
+        artist="eliasundmickaVOD",
+        album=None,
+        duration_sec=50.0,
+        entity_id="media_player.desktop",
+        source_app=None,
+    )
+    entries_yt, _ = await db.async_get_plays(limit=10, offset=0)
+    by_id = {e.id: e for e in entries_yt}
+    assert by_id[yt_id_1].needs_review is True
+    assert by_id[yt_id_2].needs_review is True
+    stats_with_yt = await db.async_get_period_statistics("all", now)
+    assert stats_with_yt.play_count == 2  # only the 2 verified Zeal & Ador plays
+
     await db.async_close()

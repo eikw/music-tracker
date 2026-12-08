@@ -24,6 +24,7 @@ from .const import (
 )
 from .normalizer import (
     NormalizedPlayback,
+    compute_metadata_confidence,
     parse_artist_title_with_confidence,
     requires_artist_title_pattern,
     strip_redundant_artist_prefix,
@@ -103,8 +104,19 @@ class MusicTracker:
             cleaned_title = strip_redundant_artist_prefix(
                 playback.artist, playback.title
             )
-            if cleaned_title != playback.title:
-                return replace(playback, title=cleaned_title)
+            meta_conf = compute_metadata_confidence(
+                cleaned_title,
+                playback.artist,
+                album=playback.album,
+                duration_sec=playback.duration_sec,
+                source_app=playback.source_app,
+            )
+            if cleaned_title != playback.title or meta_conf < playback.parse_confidence:
+                return replace(
+                    playback,
+                    title=cleaned_title,
+                    parse_confidence=min(playback.parse_confidence, meta_conf),
+                )
         return playback
 
     def _passes_filters(self, playback: NormalizedPlayback) -> bool:

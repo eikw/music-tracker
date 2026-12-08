@@ -14,7 +14,7 @@ from .const import (
     LOW_CONFIDENCE_THRESHOLD,
     VALID_PERIODS,
 )
-from .normalizer import split_artists_with_confidence
+from .normalizer import compute_metadata_confidence, split_artists_with_confidence
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -153,7 +153,8 @@ class MusicTrackerDatabase:
                 area_name TEXT,
                 content_id TEXT,
                 parse_confidence REAL NOT NULL DEFAULT 1.0,
-                needs_review INTEGER NOT NULL DEFAULT 0
+                needs_review INTEGER NOT NULL DEFAULT 0,
+                user_verified INTEGER NOT NULL DEFAULT 0
             );
             """
         )
@@ -166,6 +167,7 @@ class MusicTrackerDatabase:
             ("content_id", "TEXT"),
             ("parse_confidence", "REAL NOT NULL DEFAULT 1.0"),
             ("needs_review", "INTEGER NOT NULL DEFAULT 0"),
+            ("user_verified", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if col_name not in existing_cols:
                 await conn.execute(
@@ -239,7 +241,7 @@ class MusicTrackerDatabase:
                 unsplit_exceptions=unsplit_exceptions,
             )
 
-        if "needs_review" not in existing_cols:
+        if "needs_review" not in existing_cols or "user_verified" not in existing_cols:
             async with conn.execute(
                 """
                 SELECT DISTINCT LOWER(pa.artist) AS artist_lower
@@ -253,11 +255,11 @@ class MusicTrackerDatabase:
                 )
             async with conn.execute(
                 """
-                SELECT id, artist, title
+                SELECT id, artist, title, album, duration_sec, source_app
                 FROM plays
                 WHERE is_manual = 0
-                  AND artist IS NOT NULL
-                  AND artist != ''
+                  AND user_verified = 0
+                  AND needs_review = 0
                 """
             ) as cursor:
                 review_rows = await cursor.fetchall()
@@ -268,10 +270,18 @@ class MusicTrackerDatabase:
                     unsplit_exceptions=unsplit_exceptions,
                     known_artists=standalone_artists,
                 )
-                flagged = 1 if split_conf < LOW_CONFIDENCE_THRESHOLD else 0
+                meta_conf = compute_metadata_confidence(
+                    str(row["title"]),
+                    row["artist"],
+                    album=row["album"],
+                    duration_sec=row["duration_sec"],
+                    source_app=row["source_app"],
+                )
+                combined_conf = round(min(split_conf, meta_conf), 2)
+                flagged = 1 if combined_conf < LOW_CONFIDENCE_THRESHOLD else 0
                 await conn.execute(
                     "UPDATE plays SET parse_confidence = ?, needs_review = ? WHERE id = ?",
-                    (split_conf, flagged, int(row["id"])),
+                    (combined_conf, flagged, int(row["id"])),
                 )
         await conn.commit()
         self._conn = conn
@@ -414,7 +424,17 @@ class MusicTrackerDatabase:
             final_confidence = 1.0
             needs_review = False
         else:
-            final_confidence = round(max(0.0, min(1.0, min(parse_confidence, split_conf))), 2)
+            meta_conf = compute_metadata_confidence(
+                title,
+                artist,
+                album=album,
+                duration_sec=duration_sec,
+                source_app=source_app,
+            )
+            final_confidence = round(
+                max(0.0, min(1.0, min(parse_confidence, split_conf, meta_conf))),
+                2,
+            )
             needs_review = final_confidence < LOW_CONFIDENCE_THRESHOLD
 
         cursor = await conn.execute(
@@ -899,6 +919,7 @@ class MusicTrackerDatabase:
             "source_app = ?",
             "parse_confidence = 1.0",
             "needs_review = 0",
+            "user_verified = 1",
         ]
         params: list[Any] = [title, stored_artist, album, duration_sec, source_app]
 
