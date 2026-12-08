@@ -24,7 +24,7 @@ from .const import (
 )
 from .normalizer import (
     NormalizedPlayback,
-    parse_artist_title,
+    parse_artist_title_with_confidence,
     requires_artist_title_pattern,
     strip_redundant_artist_prefix,
 )
@@ -89,11 +89,16 @@ class MusicTracker:
     def _resolve_playback(playback: NormalizedPlayback) -> NormalizedPlayback | None:
         """Apply source-specific filtering/parsing (e.g. YouTube 'Artist - Title')."""
         if requires_artist_title_pattern(playback):
-            parsed = parse_artist_title(playback.title)
+            parsed = parse_artist_title_with_confidence(playback.title)
             if parsed is None:
                 return None
-            artist, title = parsed
-            return replace(playback, artist=artist, title=title)
+            artist, title, confidence = parsed
+            return replace(
+                playback,
+                artist=artist,
+                title=title,
+                parse_confidence=confidence,
+            )
         if playback.title and playback.artist:
             cleaned_title = strip_redundant_artist_prefix(
                 playback.artist, playback.title

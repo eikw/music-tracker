@@ -12,7 +12,9 @@ from custom_components.music_tracker.normalizer import (
     is_youtube_video_source,
     normalize_state,
     parse_artist_title,
+    parse_artist_title_with_confidence,
     split_artists,
+    split_artists_with_confidence,
     strip_redundant_artist_prefix,
 )
 
@@ -343,3 +345,55 @@ def test_normalize_media_player_infers_source_and_ignores_automatic() -> None:
     res_browser = normalize_state(browser_spotify)
     assert res_browser is not None
     assert res_browser.source_app == "Spotify"
+
+
+def test_split_artists_with_confidence() -> None:
+    """Ambiguous '&' splits get low confidence unless known or excepted."""
+    entries, conf = split_artists_with_confidence("Zeal & Ador")
+    assert entries == [("Zeal", "primary"), ("Ador", "primary")]
+    assert conf < 0.5
+
+    entries_known_band, conf_known_band = split_artists_with_confidence("Zeal & Ardor")
+    assert entries_known_band == [("Zeal & Ardor", "primary")]
+    assert conf_known_band == 1.0
+
+    entries_single, conf_single = split_artists_with_confidence("Pink Floyd")
+    assert entries_single == [("Pink Floyd", "primary")]
+    assert conf_single == 1.0
+
+    entries_feat, conf_feat = split_artists_with_confidence("Sido feat. Apache 207")
+    assert len(entries_feat) == 2
+    assert conf_feat >= 0.9
+
+    entries_known_collab, conf_known_collab = split_artists_with_confidence(
+        "Sido & Apache 207",
+        known_artists={"sido", "apache 207"},
+    )
+    assert entries_known_collab == [("Sido", "primary"), ("Apache 207", "primary")]
+    assert conf_known_collab >= 0.8
+
+    entries_exc, conf_exc = split_artists_with_confidence(
+        "Zeal & Ador",
+        unsplit_exceptions={"zeal & ador"},
+    )
+    assert entries_exc == [("Zeal & Ador", "primary")]
+    assert conf_exc == 1.0
+
+
+def test_parse_artist_title_with_confidence() -> None:
+    """Ambiguous YouTube 'Artist - Title' strings receive lower confidence."""
+    clean = parse_artist_title_with_confidence("Pink Floyd - Comfortably Numb")
+    assert clean is not None
+    assert clean[0] == "Pink Floyd"
+    assert clean[1] == "Comfortably Numb"
+    assert clean[2] >= 0.9
+
+    multi_dash = parse_artist_title_with_confidence("A - B - C - Live")
+    assert multi_dash is not None
+    assert multi_dash[2] < 0.5
+
+    long_prefix = parse_artist_title_with_confidence(
+        "This Is A Very Long Video Title With Many Words - Clip"
+    )
+    assert long_prefix is not None
+    assert long_prefix[2] < 0.5

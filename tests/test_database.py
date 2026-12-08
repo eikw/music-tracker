@@ -271,3 +271,78 @@ async def test_database_multi_artist_stats_catalog_and_migration(tmp_path: Path)
         "Sido": 1,
     }
     await db.async_close()
+
+
+async def test_database_low_confidence_flag_statistics_and_manual_edit(
+    tmp_path: Path,
+) -> None:
+    """Low-confidence entries are flagged, excluded from stats, and cleared on edit."""
+    db = MusicTrackerDatabase(tmp_path / "flagged.db")
+    await db.async_connect()
+
+    now = datetime(2026, 12, 8, 9, 0, 0, tzinfo=UTC)
+    flagged_id = await db.async_record_play(
+        played_at=now,
+        title="Devil Is Fine",
+        artist="Zeal & Ador",
+        album=None,
+        duration_sec=190.0,
+        entity_id="media_player.living_room",
+        source_app="Spotify",
+    )
+
+    entries, total = await db.async_get_plays(limit=10, offset=0)
+    assert total == 1
+    assert entries[0].id == flagged_id
+    assert entries[0].needs_review is True
+    assert entries[0].parse_confidence < 0.5
+
+    # Flagged entries must not be included in statistics or catalog
+    stats_before = await db.async_get_period_statistics("all", now)
+    assert stats_before.play_count == 0
+    assert stats_before.total_minutes == 0.0
+    assert stats_before.top_artists == []
+    assert stats_before.top_tracks == []
+
+    catalog_before = await db.async_get_catalog()
+    assert catalog_before.artists == []
+    assert catalog_before.tracks == []
+
+    # Manual edit with unsplit_artist=True removes flag and preserves single artist
+    updated = await db.async_update_play(
+        flagged_id,
+        title="Devil Is Fine",
+        artist="Zeal & Ador",
+        duration_sec=190.0,
+        source_app="Spotify",
+        unsplit_artist=True,
+    )
+    assert updated is True
+
+    entries_after, _ = await db.async_get_plays(limit=10, offset=0)
+    assert entries_after[0].needs_review is False
+    assert entries_after[0].parse_confidence == 1.0
+    assert entries_after[0].primary_artist == "Zeal & Ador"
+
+    stats_after = await db.async_get_period_statistics("all", now)
+    assert stats_after.play_count == 1
+    assert stats_after.top_artists == [
+        {"artist": "Zeal & Ador", "plays": 1, "minutes": 3.2}
+    ]
+
+    # Subsequent plays of "Zeal & Ador" are remembered as unsplit and not flagged
+    second_id = await db.async_record_play(
+        played_at=now + timedelta(minutes=5),
+        title="Götterdämmerung",
+        artist="Zeal & Ador",
+        album=None,
+        duration_sec=180.0,
+        entity_id="media_player.living_room",
+        source_app="Spotify",
+    )
+    entries_second, _ = await db.async_get_plays(limit=10, offset=0)
+    second_entry = next(e for e in entries_second if e.id == second_id)
+    assert second_entry.needs_review is False
+    assert second_entry.primary_artist == "Zeal & Ador"
+
+    await db.async_close()

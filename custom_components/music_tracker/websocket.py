@@ -160,6 +160,8 @@ async def ws_get_plays(
                     "is_manual": entry.is_manual,
                     "device_name": entry.device_name,
                     "area_name": entry.area_name,
+                    "parse_confidence": entry.parse_confidence,
+                    "needs_review": entry.needs_review,
                 }
                 for entry in entries
             ],
@@ -180,6 +182,7 @@ async def ws_get_plays(
         ),
         vol.Optional("source_app"): vol.Any(str, None),
         vol.Optional("played_at"): vol.Any(str, None),
+        vol.Optional("unsplit_artist", default=False): bool,
     }
 )
 @ws_decorators.async_response
@@ -229,6 +232,7 @@ async def ws_update_play(
         if isinstance(raw_source, str) and raw_source.strip()
         else None,
         "played_at": played_at,
+        "unsplit_artist": bool(msg.get("unsplit_artist", False)),
     }
     if "featured" in msg:
         raw_featured = msg.get("featured")

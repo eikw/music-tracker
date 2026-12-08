@@ -460,6 +460,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MusicTrackerConfigEntry)
             device_name=device_name,
             area_name=area_name,
             content_id=playback.content_id,
+            parse_confidence=playback.parse_confidence,
         )
         await coordinator.async_request_refresh()
 

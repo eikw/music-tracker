@@ -9,8 +9,12 @@ from typing import TYPE_CHECKING, Any
 
 import aiosqlite
 
-from .const import DEFAULT_STATISTICS_LIMIT, VALID_PERIODS
-from .normalizer import split_artists
+from .const import (
+    DEFAULT_STATISTICS_LIMIT,
+    LOW_CONFIDENCE_THRESHOLD,
+    VALID_PERIODS,
+)
+from .normalizer import split_artists_with_confidence
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -42,6 +46,8 @@ class PlayEntry:
     area_name: str | None = None
     primary_artist: str | None = None
     featured: str | None = None
+    parse_confidence: float = 1.0
+    needs_review: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,17 +151,21 @@ class MusicTrackerDatabase:
                 is_manual INTEGER NOT NULL DEFAULT 0,
                 device_name TEXT,
                 area_name TEXT,
-                content_id TEXT
+                content_id TEXT,
+                parse_confidence REAL NOT NULL DEFAULT 1.0,
+                needs_review INTEGER NOT NULL DEFAULT 0
             );
             """
         )
-        # Migrate existing tables created before device_name / area_name / content_id
+        # Migrate existing tables created before new columns
         async with conn.execute("PRAGMA table_info(plays);") as cursor:
             existing_cols = {str(row["name"]) async for row in cursor}
         for col_name, col_type in (
             ("device_name", "TEXT"),
             ("area_name", "TEXT"),
             ("content_id", "TEXT"),
+            ("parse_confidence", "REAL NOT NULL DEFAULT 1.0"),
+            ("needs_review", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if col_name not in existing_cols:
                 await conn.execute(
@@ -170,6 +180,17 @@ class MusicTrackerDatabase:
         )
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_plays_device_name ON plays(device_name);"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_plays_needs_review ON plays(needs_review);"
+        )
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS unsplit_artists (
+                artist_lower TEXT PRIMARY KEY,
+                artist TEXT NOT NULL
+            );
+            """
         )
         await conn.execute(
             """
@@ -195,6 +216,7 @@ class MusicTrackerDatabase:
               );
             """
         )
+        unsplit_exceptions = await self._async_get_unsplit_exceptions(conn)
         # Backfill play_artists for existing plays
         async with conn.execute(
             """
@@ -210,10 +232,72 @@ class MusicTrackerDatabase:
             rows_to_migrate = await cursor.fetchall()
         for row in rows_to_migrate:
             await self._async_sync_play_artists(
-                conn, int(row["id"]), row["artist"], str(row["title"])
+                conn,
+                int(row["id"]),
+                row["artist"],
+                str(row["title"]),
+                unsplit_exceptions=unsplit_exceptions,
             )
+
+        if "needs_review" not in existing_cols:
+            async with conn.execute(
+                """
+                SELECT DISTINCT LOWER(pa.artist) AS artist_lower
+                FROM play_artists pa
+                JOIN plays p ON p.id = pa.play_id
+                WHERE LOWER(TRIM(COALESCE(p.artist, ''))) = LOWER(pa.artist)
+                """
+            ) as cursor:
+                standalone_artists = frozenset(
+                    {str(row["artist_lower"]) async for row in cursor}
+                )
+            async with conn.execute(
+                """
+                SELECT id, artist, title
+                FROM plays
+                WHERE is_manual = 0
+                  AND artist IS NOT NULL
+                  AND artist != ''
+                """
+            ) as cursor:
+                review_rows = await cursor.fetchall()
+            for row in review_rows:
+                _, split_conf = split_artists_with_confidence(
+                    row["artist"],
+                    str(row["title"]),
+                    unsplit_exceptions=unsplit_exceptions,
+                    known_artists=standalone_artists,
+                )
+                flagged = 1 if split_conf < LOW_CONFIDENCE_THRESHOLD else 0
+                await conn.execute(
+                    "UPDATE plays SET parse_confidence = ?, needs_review = ? WHERE id = ?",
+                    (split_conf, flagged, int(row["id"])),
+                )
         await conn.commit()
         self._conn = conn
+
+    @staticmethod
+    async def _async_get_unsplit_exceptions(
+        conn: aiosqlite.Connection,
+    ) -> frozenset[str]:
+        """Return lowercase artist names marked by the user as unsplit."""
+        async with conn.execute("SELECT artist_lower FROM unsplit_artists") as cursor:
+            return frozenset({str(row["artist_lower"]) async for row in cursor})
+
+    @staticmethod
+    async def _async_get_known_artists(
+        conn: aiosqlite.Connection,
+    ) -> frozenset[str]:
+        """Return lowercase artist names from verified (non-flagged) plays."""
+        async with conn.execute(
+            """
+            SELECT DISTINCT LOWER(pa.artist) AS artist_lower
+            FROM play_artists pa
+            JOIN plays p ON p.id = pa.play_id
+            WHERE p.needs_review = 0
+            """
+        ) as cursor:
+            return frozenset({str(row["artist_lower"]) async for row in cursor})
 
     @staticmethod
     async def _async_sync_play_artists(
@@ -223,21 +307,61 @@ class MusicTrackerDatabase:
         title: str,
         *,
         featured_override: str | None | _Unset = _UNSET,
-    ) -> None:
-        """Replace play_artists rows for a single play entry."""
+        unsplit_artist: bool = False,
+        unsplit_exceptions: frozenset[str] | None = None,
+        known_artists: frozenset[str] | None = None,
+    ) -> float:
+        """Replace play_artists rows for a single play entry and return split confidence."""
         await conn.execute("DELETE FROM play_artists WHERE play_id = ?", (play_id,))
-        if featured_override is _UNSET:
-            entries = split_artists(artist, title)
+        if unsplit_artist:
+            entries: list[tuple[str, str]] = []
+            seen_lower: set[str] = set()
+            if artist and artist.strip():
+                cleaned_artist = artist.strip()
+                entries.append((cleaned_artist, "primary"))
+                seen_lower.add(cleaned_artist.lower())
+            if featured_override is not _UNSET and featured_override:
+                feat_entries, _ = split_artists_with_confidence(
+                    featured_override,
+                    None,
+                    unsplit_exceptions=unsplit_exceptions,
+                    known_artists=known_artists,
+                )
+                for name, _role in feat_entries:
+                    key = name.lower()
+                    if key not in seen_lower:
+                        seen_lower.add(key)
+                        entries.append((name, "featured"))
+            confidence = 1.0
+        elif featured_override is _UNSET:
+            entries, confidence = split_artists_with_confidence(
+                artist,
+                title,
+                unsplit_exceptions=unsplit_exceptions,
+                known_artists=known_artists,
+            )
         else:
             entries = []
-            seen_lower: set[str] = set()
-            for name, role in split_artists(artist, None):
+            seen_lower = set()
+            prim_entries, confidence = split_artists_with_confidence(
+                artist,
+                None,
+                unsplit_exceptions=unsplit_exceptions,
+                known_artists=known_artists,
+            )
+            for name, role in prim_entries:
                 key = name.lower()
                 if key not in seen_lower:
                     seen_lower.add(key)
                     entries.append((name, role))
             if featured_override:
-                for name, _role in split_artists(featured_override, None):
+                feat_entries, _ = split_artists_with_confidence(
+                    featured_override,
+                    None,
+                    unsplit_exceptions=unsplit_exceptions,
+                    known_artists=known_artists,
+                )
+                for name, _role in feat_entries:
                     key = name.lower()
                     if key not in seen_lower:
                         seen_lower.add(key)
@@ -247,6 +371,7 @@ class MusicTrackerDatabase:
                 "INSERT OR IGNORE INTO play_artists (play_id, artist, role) VALUES (?, ?, ?)",
                 [(play_id, name, role) for name, role in entries],
             )
+        return confidence
 
     async def async_close(self) -> None:
         """Close the SQLite connection."""
@@ -268,6 +393,7 @@ class MusicTrackerDatabase:
         device_name: str | None = None,
         area_name: str | None = None,
         content_id: str | None = None,
+        parse_confidence: float = 1.0,
     ) -> int:
         """Insert a single play event and return its row ID."""
         conn = self._require_conn()
@@ -276,13 +402,29 @@ class MusicTrackerDatabase:
             if played_at.tzinfo is None
             else played_at.astimezone(UTC)
         )
+        unsplit_exceptions = await self._async_get_unsplit_exceptions(conn)
+        known_artists = await self._async_get_known_artists(conn)
+        entries, split_conf = split_artists_with_confidence(
+            artist,
+            title,
+            unsplit_exceptions=unsplit_exceptions,
+            known_artists=known_artists,
+        )
+        if is_manual:
+            final_confidence = 1.0
+            needs_review = False
+        else:
+            final_confidence = round(max(0.0, min(1.0, min(parse_confidence, split_conf))), 2)
+            needs_review = final_confidence < LOW_CONFIDENCE_THRESHOLD
+
         cursor = await conn.execute(
             """
             INSERT INTO plays (
                 played_at, title, artist, album, duration_sec,
-                entity_id, source_app, is_manual, device_name, area_name, content_id
+                entity_id, source_app, is_manual, device_name, area_name,
+                content_id, parse_confidence, needs_review
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 played_at_utc.isoformat(),
@@ -296,11 +438,16 @@ class MusicTrackerDatabase:
                 device_name,
                 area_name,
                 content_id,
+                final_confidence,
+                1 if needs_review else 0,
             ),
         )
         play_id = int(cursor.lastrowid or 0)
-        if play_id:
-            await self._async_sync_play_artists(conn, play_id, artist, title)
+        if play_id and entries:
+            await conn.executemany(
+                "INSERT OR IGNORE INTO play_artists (play_id, artist, role) VALUES (?, ?, ?)",
+                [(play_id, name, role) for name, role in entries],
+            )
         await conn.commit()
         return play_id
 
@@ -418,7 +565,11 @@ class MusicTrackerDatabase:
         """Query counts, listening time, and top lists for a period."""
         conn = self._require_conn()
         start_iso = period_start_utc_iso(period, now_local)
-        where_clause = "WHERE played_at >= ?" if start_iso is not None else ""
+        where_clause = (
+            "WHERE needs_review = 0 AND played_at >= ?"
+            if start_iso is not None
+            else "WHERE needs_review = 0"
+        )
         base_params: tuple[Any, ...] = (start_iso,) if start_iso is not None else ()
 
         async with conn.execute(
@@ -430,9 +581,13 @@ class MusicTrackerDatabase:
         play_count = int(summary_row["cnt"]) if summary_row else 0
         total_sec = float(summary_row["total_sec"]) if summary_row else 0.0
 
-        and_prefix = f"{where_clause} AND" if where_clause else "WHERE"
+        and_prefix = f"{where_clause} AND"
 
-        p_where = "WHERE p.played_at >= ?" if start_iso is not None else ""
+        p_where = (
+            "WHERE p.needs_review = 0 AND p.played_at >= ?"
+            if start_iso is not None
+            else "WHERE p.needs_review = 0"
+        )
         async with conn.execute(
             f"""
             SELECT MIN(pa.artist) AS artist,
@@ -551,30 +706,28 @@ class MusicTrackerDatabase:
 
         async with conn.execute(
             """
-            SELECT MIN(artist) AS artist
-            FROM play_artists
-            GROUP BY LOWER(artist)
+            SELECT MIN(pa.artist) AS artist
+            FROM play_artists pa
+            JOIN plays p ON p.id = pa.play_id
+            WHERE p.needs_review = 0
+            GROUP BY LOWER(pa.artist)
             ORDER BY artist COLLATE NOCASE ASC
             """
         ) as cursor:
             artists = [str(row["artist"]) async for row in cursor]
 
-        filter_clause = ""
+        filter_clause = "WHERE needs_review = 0"
         params: tuple[Any, ...] = ()
         if artist and artist.strip():
             filter_clause = (
-                "WHERE EXISTS ("
+                "WHERE needs_review = 0 AND EXISTS ("
                 "SELECT 1 FROM play_artists pa "
                 "WHERE pa.play_id = plays.id AND LOWER(pa.artist) = LOWER(?)"
                 ")"
             )
             params = (artist.strip(),)
 
-        album_where = (
-            f"{filter_clause} AND album IS NOT NULL AND album != ''"
-            if filter_clause
-            else "WHERE album IS NOT NULL AND album != ''"
-        )
+        album_where = f"{filter_clause} AND album IS NOT NULL AND album != ''"
         async with conn.execute(
             f"""
             SELECT DISTINCT album
@@ -649,7 +802,8 @@ class MusicTrackerDatabase:
         async with conn.execute(
             f"""
             SELECT id, played_at, title, artist, album, duration_sec,
-                   entity_id, source_app, is_manual, device_name, area_name
+                   entity_id, source_app, is_manual, device_name, area_name,
+                   parse_confidence, needs_review
             FROM plays
             {where_clause}
             ORDER BY played_at DESC, id DESC
@@ -701,6 +855,8 @@ class MusicTrackerDatabase:
                         ", ".join(prim_list) if prim_list else row["artist"]
                     ),
                     featured=", ".join(feat_list) if feat_list else None,
+                    parse_confidence=float(row["parse_confidence"]),
+                    needs_review=bool(row["needs_review"]),
                 )
             )
 
@@ -717,6 +873,7 @@ class MusicTrackerDatabase:
         duration_sec: float | None = None,
         source_app: str | None = None,
         played_at: datetime | None = None,
+        unsplit_artist: bool = False,
     ) -> bool:
         """Update an existing play entry by ID. Return True if a row was updated."""
         conn = self._require_conn()
@@ -740,6 +897,8 @@ class MusicTrackerDatabase:
             "album = ?",
             "duration_sec = ?",
             "source_app = ?",
+            "parse_confidence = 1.0",
+            "needs_review = 0",
         ]
         params: list[Any] = [title, stored_artist, album, duration_sec, source_app]
 
@@ -758,12 +917,23 @@ class MusicTrackerDatabase:
             tuple(params),
         )
         if cursor.rowcount > 0:
+            if unsplit_artist and artist and artist.strip():
+                cleaned_artist = artist.strip()
+                await conn.execute(
+                    "INSERT OR REPLACE INTO unsplit_artists (artist_lower, artist) VALUES (?, ?)",
+                    (cleaned_artist.lower(), cleaned_artist),
+                )
+            unsplit_exceptions = await self._async_get_unsplit_exceptions(conn)
+            known_artists = await self._async_get_known_artists(conn)
             await self._async_sync_play_artists(
                 conn,
                 play_id,
                 artist,
                 title,
                 featured_override=featured,
+                unsplit_artist=unsplit_artist,
+                unsplit_exceptions=unsplit_exceptions,
+                known_artists=known_artists,
             )
         await conn.commit()
         return cursor.rowcount > 0

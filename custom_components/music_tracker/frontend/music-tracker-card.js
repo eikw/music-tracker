@@ -1298,6 +1298,9 @@ class MusicTrackerLogCard extends HTMLElement {
       return;
     }
     const sourceVal = formEl.querySelector('[data-field="source"]')?.value.trim() || null;
+    const unsplitArtist = Boolean(
+      formEl.querySelector('[data-field="unsplit_artist"]')?.checked
+    );
     const playedAtRaw = formEl.querySelector('[data-field="played_at"]')?.value || "";
     let playedAtIso = null;
     if (playedAtRaw) {
@@ -1321,6 +1324,7 @@ class MusicTrackerLogCard extends HTMLElement {
         duration_sec: durationSec,
         source_app: sourceVal,
         played_at: playedAtIso,
+        unsplit_artist: unsplitArtist,
       });
       this._editingId = null;
       this._setStatus("Eintrag aktualisiert.");
@@ -1377,8 +1381,13 @@ class MusicTrackerLogCard extends HTMLElement {
 
     const grid = document.createElement("div");
     grid.className = "edit-grid";
+    const initialArtist =
+      entry.needs_review && entry.artist && entry.artist !== entry.primary_artist
+        ? entry.artist
+        : (entry.primary_artist ?? entry.artist ?? "");
     grid.appendChild(mkInput("Titel *", "title", entry.title));
-    grid.appendChild(mkInput("Interpret", "artist", entry.primary_artist ?? entry.artist ?? ""));
+    const artistWrap = mkInput("Interpret", "artist", initialArtist);
+    grid.appendChild(artistWrap);
     grid.appendChild(mkInput("Feature / Gast", "featured", entry.featured || "", "text", "z. B. Apache 207"));
     grid.appendChild(mkInput("Album", "album", entry.album || ""));
     grid.appendChild(
@@ -1389,6 +1398,35 @@ class MusicTrackerLogCard extends HTMLElement {
       mkInput("Gespielt am", "played_at", toLocalDateTimeInput(entry.played_at), "datetime-local")
     );
     form.appendChild(grid);
+
+    const unsplitWrap = document.createElement("label");
+    unsplitWrap.className = "edit-checkbox";
+    const unsplitInput = document.createElement("input");
+    unsplitInput.type = "checkbox";
+    unsplitInput.dataset.field = "unsplit_artist";
+    unsplitInput.checked = Boolean(
+      entry.needs_review && entry.artist && entry.artist !== entry.primary_artist
+    );
+    const unsplitText = document.createElement("span");
+    unsplitText.textContent = "Interpret nicht aufteilen (als einzelnen Künstler speichern)";
+    unsplitWrap.appendChild(unsplitInput);
+    unsplitWrap.appendChild(unsplitText);
+    form.appendChild(unsplitWrap);
+
+    let unsplitTouched = false;
+    unsplitInput.addEventListener("change", () => {
+      unsplitTouched = true;
+    });
+    const artistInput = artistWrap.querySelector("input");
+    if (artistInput) {
+      artistInput.addEventListener("input", () => {
+        if (unsplitTouched) return;
+        const val = artistInput.value.trim();
+        if (val !== initialArtist && /(?:\s&\s|\sand\s|\sund\s)/i.test(val)) {
+          unsplitInput.checked = true;
+        }
+      });
+    }
 
     const actions = document.createElement("div");
     actions.className = "edit-actions";
@@ -1433,7 +1471,7 @@ class MusicTrackerLogCard extends HTMLElement {
     const frag = document.createDocumentFragment();
     for (const entry of this._plays) {
       const card = document.createElement("div");
-      card.className = "log-item";
+      card.className = entry.needs_review ? "log-item needs-review" : "log-item";
 
       const mainRow = document.createElement("div");
       mainRow.className = "log-main";
@@ -1452,6 +1490,15 @@ class MusicTrackerLogCard extends HTMLElement {
         artistSpan.className = "track-artist";
         artistSpan.textContent = ` · ${entry.artist}`;
         titleLine.appendChild(artistSpan);
+      }
+      if (entry.needs_review) {
+        const badge = document.createElement("span");
+        badge.className = "review-badge";
+        const pct = Math.round((entry.parse_confidence ?? 0) * 100);
+        badge.textContent = `⚠ Prüfen (${pct}%)`;
+        badge.title =
+          "Geringe Parsing-Wahrscheinlichkeit – Eintrag wird in Statistiken ignoriert, bis er bearbeitet wurde.";
+        titleLine.appendChild(badge);
       }
       info.appendChild(titleLine);
 
@@ -1617,6 +1664,30 @@ class MusicTrackerLogCard extends HTMLElement {
           padding: 10px 12px;
           border-radius: 10px;
           background: var(--secondary-background-color, rgba(127, 127, 127, 0.08));
+        }
+        .log-item.needs-review {
+          border-left: 4px solid var(--warning-color, #ed6c02);
+          background: rgba(237, 108, 2, 0.12);
+        }
+        .review-badge {
+          display: inline-block;
+          margin-left: 8px;
+          padding: 1px 6px;
+          border-radius: 999px;
+          font-size: 0.72rem;
+          font-weight: 600;
+          background: rgba(237, 108, 2, 0.2);
+          color: var(--warning-color, #ed6c02);
+          vertical-align: middle;
+        }
+        .edit-checkbox {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          margin-top: 8px;
+          font-size: 0.8rem;
+          color: var(--primary-text-color);
+          cursor: pointer;
         }
         .log-main {
           display: flex;

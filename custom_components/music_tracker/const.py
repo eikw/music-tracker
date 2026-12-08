@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "music_tracker"
 NAME: Final = "Music Tracker"
-VERSION: Final = "0.3.2"
+VERSION: Final = "0.4.0"
 
 DB_FILENAME: Final = "music_tracker.db"
 
@@ -86,6 +86,7 @@ ATTR_PLAYED_AT: Final = "played_at"
 
 DEFAULT_MANUAL_SOURCE: Final = "Manuell"
 DEFAULT_STATISTICS_LIMIT: Final = 10
+LOW_CONFIDENCE_THRESHOLD: Final = 0.5
 VALID_PERIODS: Final[tuple[str, ...]] = ("today", "week", "month", "year", "all")
 
 # Frontend
