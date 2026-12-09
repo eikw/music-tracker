@@ -405,4 +405,27 @@ async def test_database_low_confidence_flag_statistics_and_manual_edit(
     assert by_id_extra[chrome_pod_id].needs_review is True
     assert by_id_extra[desktop_short_id].needs_review is True
 
+    # needs_review_only filter and review_count
+    assert await db.async_get_review_count() == 5
+    flagged_only, flagged_total = await db.async_get_plays(
+        limit=10, offset=0, needs_review_only=True
+    )
+    assert flagged_total == 5
+    assert all(e.needs_review for e in flagged_only)
+
+    flagged_search, flagged_search_total = await db.async_get_plays(
+        limit=10, offset=0, search="Podcast", needs_review_only=True
+    )
+    assert flagged_search_total == 1
+    assert flagged_search[0].id == chrome_pod_id
+
+    # Verify one flagged entry without editing its metadata
+    assert await db.async_verify_play(desktop_short_id) is True
+    assert await db.async_get_review_count() == 4
+
+    # Batch-delete all remaining flagged entries
+    deleted_flagged = await db.async_delete_flagged_plays()
+    assert deleted_flagged == 4
+    assert await db.async_get_review_count() == 0
+
     await db.async_close()

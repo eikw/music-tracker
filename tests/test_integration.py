@@ -67,6 +67,10 @@ async def test_setup_services_sensors_and_unload(
     assert state_today is not None
     assert state_today.state == "0"
 
+    state_review = hass.states.get("sensor.music_tracker_needs_review")
+    assert state_review is not None
+    assert state_review.state == "0"
+
     # Log a manual play (e.g., turntable)
     await hass.services.async_call(
         DOMAIN,
@@ -85,6 +89,10 @@ async def test_setup_services_sensors_and_unload(
     state_today = hass.states.get("sensor.music_tracker_plays_today")
     assert state_today is not None
     assert state_today.state == "1"
+
+    state_year = hass.states.get("sensor.music_tracker_plays_this_year")
+    assert state_year is not None
+    assert state_year.state == "1"
 
     state_last = hass.states.get("sensor.music_tracker_last_played")
     assert state_last is not None
@@ -196,6 +204,10 @@ async def test_setup_services_sensors_and_unload(
     assert state_today is not None
     assert state_today.state == "1"
 
+    state_year = hass.states.get("sensor.music_tracker_plays_this_year")
+    assert state_year is not None
+    assert state_year.state == "1"
+
     # Deleting nonexistent play via service raises ServiceValidationError
     with pytest.raises(ServiceValidationError):
         await hass.services.async_call(
@@ -213,6 +225,63 @@ async def test_setup_services_sensors_and_unload(
     assert stats_msg["success"] is True
     assert stats_msg["result"]["play_count"] == 1
     assert stats_msg["result"]["top_devices"][0]["device"] == "Plattenspieler"
+
+    # Export plays as CSV and JSON via WebSocket
+    await client.send_json({"id": 7, "type": "music_tracker/export_plays", "format": "csv"})
+    csv_msg = await client.receive_json()
+    assert csv_msg["success"] is True
+    assert csv_msg["result"]["count"] == 1
+    assert "Have a Cigar" in csv_msg["result"]["content"]
+
+    await client.send_json({"id": 8, "type": "music_tracker/export_plays", "format": "json"})
+    json_msg = await client.receive_json()
+    assert json_msg["success"] is True
+    assert json_msg["result"]["count"] == 1
+    assert "Pink Floyd" in json_msg["result"]["content"]
+
+    # Record a flagged entry, verify it via WS, and test delete_flagged_plays WS
+    db = entry.runtime_data.database
+    flagged_id = await db.async_record_play(
+        played_at=entry.runtime_data.coordinator.data.last_played.played_at
+        if isinstance(entry.runtime_data.coordinator.data.last_played.played_at, str) is False
+        else __import__("datetime").datetime.now(__import__("datetime").UTC),
+        title="Podcast | #99",
+        artist="#99",
+        album=None,
+        duration_sec=4000.0,
+        entity_id="media_player.phone",
+        source_app="com.android.chrome",
+    )
+    await client.send_json({"id": 9, "type": "music_tracker/verify_play", "play_id": flagged_id})
+    verify_msg = await client.receive_json()
+    assert verify_msg["success"] is True
+
+    await client.send_json({"id": 10, "type": "music_tracker/delete_flagged_plays"})
+    del_flagged_msg = await client.receive_json()
+    assert del_flagged_msg["success"] is True
+    assert del_flagged_msg["result"]["deleted_count"] == 0
+
+    # Delete with ignore_source=True and ignore_artist=True updates entry options
+    with patch(
+        "custom_components.music_tracker.DB_FILENAME",
+        str(tmp_path / "music_tracker.db"),
+    ):
+        await client.send_json(
+            {
+                "id": 11,
+                "type": "music_tracker/delete_play",
+                "play_id": flagged_id,
+                "ignore_source": True,
+                "ignore_artist": True,
+            }
+        )
+        del_ignore_msg = await client.receive_json()
+        assert del_ignore_msg["success"] is True
+        assert del_ignore_msg["result"]["ignored_source"] == "com.android.chrome"
+        assert del_ignore_msg["result"]["ignored_artist"] == "#99"
+        await hass.async_block_till_done()
+    assert "com.android.chrome" in entry.options.get("ignored_sources", [])
+    assert "#99" in entry.options.get("ignored_artists", [])
 
     # Diagnostics
     diag = await async_get_config_entry_diagnostics(hass, entry)

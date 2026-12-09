@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
@@ -12,7 +15,13 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.util import dt as dt_util
 
-from .const import DEFAULT_STATISTICS_LIMIT, DOMAIN, VALID_PERIODS
+from .const import (
+    CONF_IGNORED_ARTISTS,
+    CONF_IGNORED_SOURCES,
+    DEFAULT_STATISTICS_LIMIT,
+    DOMAIN,
+    VALID_PERIODS,
+)
 
 if TYPE_CHECKING:
     from .coordinator import MusicTrackerRuntimeData
@@ -26,16 +35,39 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_get_statistics)
     websocket_api.async_register_command(hass, ws_get_plays)
     websocket_api.async_register_command(hass, ws_update_play)
+    websocket_api.async_register_command(hass, ws_verify_play)
     websocket_api.async_register_command(hass, ws_delete_play)
+    websocket_api.async_register_command(hass, ws_delete_flagged_plays)
+    websocket_api.async_register_command(hass, ws_export_plays)
+
+
+def _get_loaded_entry(hass: HomeAssistant):
+    """Return the active loaded config entry, if any."""
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is ConfigEntryState.LOADED:
+            return entry
+    return None
 
 
 def _get_loaded_runtime(hass: HomeAssistant) -> MusicTrackerRuntimeData | None:
     """Return the runtime data of the active loaded config entry, if any."""
-    for entry in hass.config_entries.async_entries(DOMAIN):
-        if entry.state is ConfigEntryState.LOADED:
-            runtime: MusicTrackerRuntimeData = entry.runtime_data
-            return runtime
+    entry = _get_loaded_entry(hass)
+    if entry is not None:
+        runtime: MusicTrackerRuntimeData = entry.runtime_data
+        return runtime
     return None
+
+
+def _append_unique_ignore(existing: list[str] | tuple[str, ...], value: str) -> tuple[list[str], bool]:
+    """Append value to an ignore list if not already present (case-insensitive)."""
+    cleaned = value.strip()
+    if not cleaned:
+        return list(existing), False
+    items = [str(item).strip() for item in existing if str(item).strip()]
+    if any(item.lower() == cleaned.lower() for item in items):
+        return items, False
+    items.append(cleaned)
+    return items, True
 
 
 def _get_loaded_database(hass: HomeAssistant) -> MusicTrackerDatabase | None:
@@ -122,6 +154,7 @@ async def ws_get_statistics(
             vol.Coerce(int), vol.Range(min=0)
         ),
         vol.Optional("search"): vol.Any(str, None),
+        vol.Optional("needs_review_only", default=False): bool,
     }
 )
 @ws_decorators.async_response
@@ -140,11 +173,14 @@ async def ws_get_plays(
         limit=msg["limit"],
         offset=msg["offset"],
         search=msg.get("search"),
+        needs_review_only=msg["needs_review_only"],
     )
+    review_count = await database.async_get_review_count()
     connection.send_result(
         msg["id"],
         {
             "total": total,
+            "review_count": review_count,
             "plays": [
                 {
                     "id": entry.id,
@@ -258,6 +294,8 @@ async def ws_update_play(
     {
         vol.Required("type"): "music_tracker/delete_play",
         vol.Required("play_id"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+        vol.Optional("ignore_source", default=False): bool,
+        vol.Optional("ignore_artist", default=False): bool,
     }
 )
 @ws_decorators.async_response
@@ -266,11 +304,24 @@ async def ws_delete_play(
     connection: ws_connection.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Delete a play entry by ID and refresh sensors."""
-    runtime = _get_loaded_runtime(hass)
-    if runtime is None:
+    """Delete a play entry by ID, optionally adding source/artist to ignore lists."""
+    entry = _get_loaded_entry(hass)
+    if entry is None:
         connection.send_error(msg["id"], "not_loaded", "Music Tracker is not loaded")
         return
+
+    runtime: MusicTrackerRuntimeData = entry.runtime_data
+    ignore_source = bool(msg.get("ignore_source", False))
+    ignore_artist = bool(msg.get("ignore_artist", False))
+
+    source_app: str | None = None
+    artist: str | None = None
+    if ignore_source or ignore_artist:
+        meta = await runtime.database.async_get_play_meta(msg["play_id"])
+        if meta is None:
+            connection.send_error(msg["id"], "not_found", "Play entry not found")
+            return
+        source_app, artist = meta
 
     deleted = await runtime.database.async_delete_play(msg["play_id"])
     if not deleted:
@@ -278,4 +329,172 @@ async def ws_delete_play(
         return
 
     await runtime.coordinator.async_refresh()
-    connection.send_result(msg["id"], {"deleted": True})
+
+    ignored_source_added: str | None = None
+    ignored_artist_added: str | None = None
+    if ignore_source or ignore_artist:
+        new_options = dict(entry.options)
+        changed = False
+        if ignore_source and source_app:
+            current_sources = new_options.get(
+                CONF_IGNORED_SOURCES, entry.data.get(CONF_IGNORED_SOURCES, [])
+            )
+            updated_sources, added = _append_unique_ignore(current_sources, source_app)
+            if added:
+                new_options[CONF_IGNORED_SOURCES] = updated_sources
+                ignored_source_added = source_app.strip()
+                changed = True
+        if ignore_artist and artist:
+            current_artists = new_options.get(
+                CONF_IGNORED_ARTISTS, entry.data.get(CONF_IGNORED_ARTISTS, [])
+            )
+            updated_artists, added = _append_unique_ignore(current_artists, artist)
+            if added:
+                new_options[CONF_IGNORED_ARTISTS] = updated_artists
+                ignored_artist_added = artist.strip()
+                changed = True
+        if changed:
+            hass.config_entries.async_update_entry(entry, options=new_options)
+
+    connection.send_result(
+        msg["id"],
+        {
+            "deleted": True,
+            "ignored_source": ignored_source_added,
+            "ignored_artist": ignored_artist_added,
+        },
+    )
+
+
+@ws_decorators.websocket_command(
+    {
+        vol.Required("type"): "music_tracker/verify_play",
+        vol.Required("play_id"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+    }
+)
+@ws_decorators.async_response
+async def ws_verify_play(
+    hass: HomeAssistant,
+    connection: ws_connection.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Mark a flagged play entry as verified and refresh sensors."""
+    runtime = _get_loaded_runtime(hass)
+    if runtime is None:
+        connection.send_error(msg["id"], "not_loaded", "Music Tracker is not loaded")
+        return
+
+    verified = await runtime.database.async_verify_play(msg["play_id"])
+    if not verified:
+        connection.send_error(msg["id"], "not_found", "Play entry not found")
+        return
+
+    await runtime.coordinator.async_refresh()
+    connection.send_result(msg["id"], {"verified": True})
+
+
+@ws_decorators.websocket_command(
+    {
+        vol.Required("type"): "music_tracker/delete_flagged_plays",
+    }
+)
+@ws_decorators.async_response
+async def ws_delete_flagged_plays(
+    hass: HomeAssistant,
+    connection: ws_connection.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Delete all play entries flagged for review and refresh sensors."""
+    runtime = _get_loaded_runtime(hass)
+    if runtime is None:
+        connection.send_error(msg["id"], "not_loaded", "Music Tracker is not loaded")
+        return
+
+    deleted_count = await runtime.database.async_delete_flagged_plays()
+    await runtime.coordinator.async_refresh()
+    connection.send_result(msg["id"], {"deleted_count": deleted_count})
+
+
+@ws_decorators.websocket_command(
+    {
+        vol.Required("type"): "music_tracker/export_plays",
+        vol.Optional("format", default="csv"): vol.In(["csv", "json"]),
+        vol.Optional("search"): vol.Any(str, None),
+        vol.Optional("needs_review_only", default=False): bool,
+    }
+)
+@ws_decorators.async_response
+async def ws_export_plays(
+    hass: HomeAssistant,
+    connection: ws_connection.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Export play log entries as CSV or JSON."""
+    database = _get_loaded_database(hass)
+    if database is None:
+        connection.send_error(msg["id"], "not_loaded", "Music Tracker is not loaded")
+        return
+
+    entries, _ = await database.async_get_plays(
+        limit=100_000,
+        offset=0,
+        search=msg.get("search"),
+        needs_review_only=msg["needs_review_only"],
+    )
+    rows = [
+        {
+            "id": entry.id,
+            "played_at": entry.played_at,
+            "title": entry.title,
+            "artist": entry.artist,
+            "primary_artist": entry.primary_artist,
+            "featured": entry.featured,
+            "album": entry.album,
+            "duration_sec": entry.duration_sec,
+            "source_app": entry.source_app,
+            "device_name": entry.device_name,
+            "area_name": entry.area_name,
+            "entity_id": entry.entity_id,
+            "is_manual": entry.is_manual,
+            "parse_confidence": entry.parse_confidence,
+            "needs_review": entry.needs_review,
+        }
+        for entry in entries
+    ]
+
+    fmt: str = msg["format"]
+    if fmt == "json":
+        content = json.dumps(rows, ensure_ascii=False, indent=2)
+    else:
+        buf = io.StringIO()
+        fieldnames = [
+            "id",
+            "played_at",
+            "title",
+            "artist",
+            "primary_artist",
+            "featured",
+            "album",
+            "duration_sec",
+            "source_app",
+            "device_name",
+            "area_name",
+            "entity_id",
+            "is_manual",
+            "parse_confidence",
+            "needs_review",
+        ]
+        writer = csv.DictWriter(buf, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+        content = buf.getvalue()
+
+    connection.send_result(
+        msg["id"],
+        {
+            "format": fmt,
+            "filename": f"music-tracker-export.{fmt}",
+            "count": len(rows),
+            "content": content,
+        },
+    )

@@ -91,6 +91,21 @@ SENSOR_DESCRIPTIONS: tuple[MusicTrackerSensorDescription, ...] = (
         },
     ),
     MusicTrackerSensorDescription(
+        key="plays_year",
+        translation_key="plays_year",
+        state_class=SensorStateClass.TOTAL,
+        native_unit_of_measurement="plays",
+        value_fn=lambda data: data.year.play_count,
+        attrs_fn=lambda data: {
+            "total_minutes": data.year.total_minutes,
+            "top_artists": data.year.top_artists,
+            "top_tracks": data.year.top_tracks,
+            "top_albums": data.year.top_albums,
+            "top_devices": data.year.top_devices,
+            "top_areas": data.year.top_areas,
+        },
+    ),
+    MusicTrackerSensorDescription(
         key="last_played",
         translation_key="last_played",
         value_fn=_format_last_track_label,
@@ -110,6 +125,14 @@ SENSOR_DESCRIPTIONS: tuple[MusicTrackerSensorDescription, ...] = (
             if data.last_played is not None
             else {}
         ),
+    ),
+    MusicTrackerSensorDescription(
+        key="needs_review",
+        translation_key="needs_review",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:alert-circle-outline",
+        value_fn=lambda data: data.review_count,
+        attrs_fn=lambda _data: {},
     ),
 )
 

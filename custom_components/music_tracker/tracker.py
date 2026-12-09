@@ -49,6 +49,7 @@ class TrackerConfig:
     strict_content_type: bool = DEFAULT_STRICT_CONTENT_TYPE
     require_artist: bool = DEFAULT_REQUIRE_ARTIST
     ignored_sources: tuple[str, ...] = ()
+    ignored_artists: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -65,6 +66,15 @@ class _EntitySession:
 
 
 @dataclass(slots=True)
+class _RecentScrobble:
+    """Metadata of a recently scrobbled track for smart deduplication."""
+
+    scrobbled_at: float
+    duration_sec: float | None
+    last_position_sec: float | None = None
+
+
+@dataclass(slots=True)
 class MusicTracker:
     """Manages scrobble timers, pause/resume handling, and cross-device deduplication."""
 
@@ -73,7 +83,7 @@ class MusicTracker:
     config: TrackerConfig = field(default_factory=TrackerConfig)
     on_duplicate: ScrobbleCallback | None = None
     _sessions: dict[str, _EntitySession] = field(default_factory=dict, init=False)
-    _recent_scrobbles: dict[tuple[str, str], float] = field(
+    _recent_scrobbles: dict[tuple[str, str], _RecentScrobble] = field(
         default_factory=dict, init=False
     )
 
@@ -155,6 +165,15 @@ class MusicTracker:
             if ignored_lower & candidates:
                 return False
 
+        if self.config.ignored_artists and playback.artist:
+            ignored_artists_lower = {
+                art.strip().lower()
+                for art in self.config.ignored_artists
+                if art.strip()
+            }
+            if playback.artist.strip().lower() in ignored_artists_lower:
+                return False
+
         return True
 
     def should_track(self, playback: NormalizedPlayback) -> bool:
@@ -216,20 +235,48 @@ class MusicTracker:
             self.hass, SESSION_RESET_TIMEOUT_SECONDS, _reset_fired
         )
 
-    def _is_duplicate_recent(self, track_key: tuple[str, str], now_mono: float) -> bool:
-        """Check whether the same track was scrobbled recently across any entity."""
-        # Prune expired entries
-        cooldown = float(self.config.dedup_cooldown_seconds)
+    def _is_duplicate_recent(
+        self,
+        track_key: tuple[str, str],
+        now_mono: float,
+        *,
+        position_sec: float | None = None,
+    ) -> bool:
+        """Check whether the same track was scrobbled recently or resumed mid-playback."""
+        base_cooldown = float(self.config.dedup_cooldown_seconds)
+        max_retention = max(base_cooldown, 14400.0)
         expired = [
             key
-            for key, ts in self._recent_scrobbles.items()
-            if (now_mono - ts) >= cooldown
+            for key, rec in self._recent_scrobbles.items()
+            if (now_mono - rec.scrobbled_at) >= max_retention
         ]
         for key in expired:
             del self._recent_scrobbles[key]
 
-        last_ts = self._recent_scrobbles.get(track_key)
-        return last_ts is not None and (now_mono - last_ts) < cooldown
+        rec = self._recent_scrobbles.get(track_key)
+        if rec is None:
+            return False
+
+        elapsed = now_mono - rec.scrobbled_at
+        if elapsed < base_cooldown:
+            return True
+
+        # For long tracks/podcasts (> 10 min), treat mid-track resume as duplicate
+        # up to 90% of duration (capped at 4h), unless playback clearly restarted near 0.
+        if rec.duration_sec is not None and rec.duration_sec > 600:
+            extended_window = min(rec.duration_sec * 0.9, 14400.0)
+            if elapsed < extended_window and position_sec is not None:
+                restart_threshold = min(15.0, float(self.config.min_play_seconds))
+                if (
+                    position_sec < restart_threshold
+                    and rec.last_position_sec is not None
+                    and rec.last_position_sec > 30.0
+                ):
+                    return False
+                if position_sec > max(float(self.config.min_play_seconds), 30.0):
+                    return True
+
+        return False
 
     async def _handle_timer_fired(
         self, entity_id: str, expected_key: tuple[str, str]
@@ -243,7 +290,11 @@ class MusicTracker:
         session.scrobbled = True
 
         now_mono = time.monotonic()
-        if self._is_duplicate_recent(session.track_key, now_mono):
+        if self._is_duplicate_recent(
+            session.track_key,
+            now_mono,
+            position_sec=session.playback.position_sec,
+        ):
             _LOGGER.debug(
                 "Skipping duplicate scrobble for %s - %s from %s",
                 session.playback.artist,
@@ -254,7 +305,11 @@ class MusicTracker:
                 await self.on_duplicate(session.playback, datetime.now(UTC))
             return
 
-        self._recent_scrobbles[session.track_key] = now_mono
+        self._recent_scrobbles[session.track_key] = _RecentScrobble(
+            scrobbled_at=now_mono,
+            duration_sec=session.playback.duration_sec,
+            last_position_sec=session.playback.position_sec,
+        )
         await self.on_scrobble(session.playback, datetime.now(UTC))
 
     def _pause_or_stop_session(self, entity_id: str, state_raw: str) -> None:
@@ -302,6 +357,13 @@ class MusicTracker:
             existing.playback = playback
 
             if existing.scrobbled:
+                if (
+                    playback.position_sec is not None
+                    and track_key in self._recent_scrobbles
+                ):
+                    self._recent_scrobbles[track_key].last_position_sec = (
+                        playback.position_sec
+                    )
                 return
 
             if existing.timer_cancel is None:

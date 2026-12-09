@@ -791,31 +791,46 @@ class MusicTrackerDatabase:
             row = await cursor.fetchone()
         return int(row["cnt"]) if row else 0
 
+    async def async_get_review_count(self) -> int:
+        """Return the number of plays flagged for review."""
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT COUNT(*) AS cnt FROM plays WHERE needs_review = 1"
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row["cnt"]) if row else 0
+
     async def async_get_plays(
         self,
         *,
         limit: int = 50,
         offset: int = 0,
         search: str | None = None,
+        needs_review_only: bool = False,
     ) -> tuple[list[PlayEntry], int]:
         """Return paginated play entries ordered newest-first, plus total count."""
         conn = self._require_conn()
-        where_clause = ""
-        params: tuple[Any, ...] = ()
+        conditions: list[str] = []
+        params: list[Any] = []
+        if needs_review_only:
+            conditions.append("needs_review = 1")
         if search and search.strip():
             pattern = f"%{search.strip()}%"
-            where_clause = (
-                "WHERE title LIKE ? COLLATE NOCASE "
+            conditions.append(
+                "(title LIKE ? COLLATE NOCASE "
                 "OR COALESCE(artist, '') LIKE ? COLLATE NOCASE "
                 "OR COALESCE(album, '') LIKE ? COLLATE NOCASE "
                 "OR COALESCE(source_app, '') LIKE ? COLLATE NOCASE "
-                "OR COALESCE(device_name, '') LIKE ? COLLATE NOCASE"
+                "OR COALESCE(device_name, '') LIKE ? COLLATE NOCASE)"
             )
-            params = (pattern, pattern, pattern, pattern, pattern)
+            params.extend([pattern, pattern, pattern, pattern, pattern])
+
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        query_params = tuple(params)
 
         async with conn.execute(
             f"SELECT COUNT(*) AS cnt FROM plays {where_clause}",
-            params,
+            query_params,
         ) as cursor:
             count_row = await cursor.fetchone()
         total = int(count_row["cnt"]) if count_row else 0
@@ -830,7 +845,7 @@ class MusicTrackerDatabase:
             ORDER BY played_at DESC, id DESC
             LIMIT ? OFFSET ?
             """,
-            (*params, limit, offset),
+            (*query_params, limit, offset),
         ) as cursor:
             raw_rows = await cursor.fetchall()
 
@@ -960,9 +975,43 @@ class MusicTrackerDatabase:
         await conn.commit()
         return cursor.rowcount > 0
 
+    async def async_verify_play(self, play_id: int) -> bool:
+        """Mark an existing play entry as verified without modifying its metadata."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            """
+            UPDATE plays
+            SET parse_confidence = 1.0, needs_review = 0, user_verified = 1
+            WHERE id = ?
+            """,
+            (play_id,),
+        )
+        await conn.commit()
+        return cursor.rowcount > 0
+
+    async def async_get_play_meta(
+        self, play_id: int
+    ) -> tuple[str | None, str | None] | None:
+        """Return (source_app, artist) for a play entry, or None if not found."""
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT source_app, artist FROM plays WHERE id = ?", (play_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        return row["source_app"], row["artist"]
+
     async def async_delete_play(self, play_id: int) -> bool:
         """Delete a play entry by ID. Return True if a row was deleted."""
         conn = self._require_conn()
         cursor = await conn.execute("DELETE FROM plays WHERE id = ?", (play_id,))
         await conn.commit()
         return cursor.rowcount > 0
+
+    async def async_delete_flagged_plays(self) -> int:
+        """Delete all play entries flagged for review and return deleted row count."""
+        conn = self._require_conn()
+        cursor = await conn.execute("DELETE FROM plays WHERE needs_review = 1")
+        await conn.commit()
+        return cursor.rowcount

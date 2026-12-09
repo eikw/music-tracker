@@ -49,6 +49,7 @@ from .const import (
     ATTR_TITLE,
     CONF_DEDUP_COOLDOWN_SECONDS,
     CONF_ENTITIES,
+    CONF_IGNORED_ARTISTS,
     CONF_IGNORED_SOURCES,
     CONF_MIN_PLAY_SECONDS,
     CONF_ONLY_MUSIC,
@@ -185,6 +186,7 @@ def _build_tracker_config(entry: MusicTrackerConfigEntry) -> TrackerConfig:
         ),
         require_artist=bool(cfg.get(CONF_REQUIRE_ARTIST, DEFAULT_REQUIRE_ARTIST)),
         ignored_sources=tuple(cfg.get(CONF_IGNORED_SOURCES, ())),
+        ignored_artists=tuple(cfg.get(CONF_IGNORED_ARTISTS, ())),
     )
 
 

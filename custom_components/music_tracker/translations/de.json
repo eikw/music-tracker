@@ -11,7 +11,8 @@
           "only_music": "Nur Musik (Video, TV, Filme ausfiltern)",
           "strict_content_type": "Strikter Musik-Filter (media_content_type = music erzwingen)",
           "require_artist": "Künstler erforderlich",
-          "ignored_sources": "Ignorierte Apps / Quellen"
+          "ignored_sources": "Ignorierte Apps / Quellen",
+          "ignored_artists": "Ignorierte Interpreten / Kanäle"
         }
       },
       "reconfigure": {
@@ -24,7 +25,8 @@
           "only_music": "Nur Musik (Video, TV, Filme ausfiltern)",
           "strict_content_type": "Strikter Musik-Filter (media_content_type = music erzwingen)",
           "require_artist": "Künstler erforderlich",
-          "ignored_sources": "Ignorierte Apps / Quellen"
+          "ignored_sources": "Ignorierte Apps / Quellen",
+          "ignored_artists": "Ignorierte Interpreten / Kanäle"
         }
       }
     },
@@ -49,7 +51,8 @@
           "only_music": "Nur Musik (Video, TV, Filme ausfiltern)",
           "strict_content_type": "Strikter Musik-Filter (media_content_type = music erzwingen)",
           "require_artist": "Künstler erforderlich",
-          "ignored_sources": "Ignorierte Apps / Quellen"
+          "ignored_sources": "Ignorierte Apps / Quellen",
+          "ignored_artists": "Ignorierte Interpreten / Kanäle"
         }
       }
     },
@@ -68,8 +71,14 @@
       "plays_month": {
         "name": "Songs diesen Monat"
       },
+      "plays_year": {
+        "name": "Songs dieses Jahr"
+      },
       "last_played": {
         "name": "Zuletzt gespielt"
+      },
+      "needs_review": {
+        "name": "Zu prüfen"
       }
     }
   },

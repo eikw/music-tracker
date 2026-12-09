@@ -11,7 +11,8 @@
           "only_music": "Only music (ignore video, TV, movies)",
           "strict_content_type": "Strict music filter (require media_content_type = music)",
           "require_artist": "Require artist metadata",
-          "ignored_sources": "Ignored apps / sources"
+          "ignored_sources": "Ignored apps / sources",
+          "ignored_artists": "Ignored artists / channels"
         }
       },
       "reconfigure": {
@@ -24,7 +25,8 @@
           "only_music": "Only music (ignore video, TV, movies)",
           "strict_content_type": "Strict music filter (require media_content_type = music)",
           "require_artist": "Require artist metadata",
-          "ignored_sources": "Ignored apps / sources"
+          "ignored_sources": "Ignored apps / sources",
+          "ignored_artists": "Ignored artists / channels"
         }
       }
     },
@@ -49,7 +51,8 @@
           "only_music": "Only music (ignore video, TV, movies)",
           "strict_content_type": "Strict music filter (require media_content_type = music)",
           "require_artist": "Require artist metadata",
-          "ignored_sources": "Ignored apps / sources"
+          "ignored_sources": "Ignored apps / sources",
+          "ignored_artists": "Ignored artists / channels"
         }
       }
     },
@@ -68,8 +71,14 @@
       "plays_month": {
         "name": "Plays this month"
       },
+      "plays_year": {
+        "name": "Plays this year"
+      },
       "last_played": {
         "name": "Last played"
+      },
+      "needs_review": {
+        "name": "Needs review"
       }
     }
   },

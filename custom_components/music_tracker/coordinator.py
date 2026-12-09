@@ -30,7 +30,9 @@ class MusicTrackerData:
     today: PeriodStatistics
     week: PeriodStatistics
     month: PeriodStatistics
+    year: PeriodStatistics
     last_played: LastPlayedTrack | None
+    review_count: int = 0
 
 
 @dataclass(slots=True)
@@ -72,7 +74,9 @@ class MusicTrackerCoordinator(DataUpdateCoordinator[MusicTrackerData]):
             today = await self.database.async_get_period_statistics("today", now_local)
             week = await self.database.async_get_period_statistics("week", now_local)
             month = await self.database.async_get_period_statistics("month", now_local)
+            year = await self.database.async_get_period_statistics("year", now_local)
             last_played = await self.database.async_get_last_played()
+            review_count = await self.database.async_get_review_count()
         except Exception as err:
             raise UpdateFailed(f"Error querying Music Tracker database: {err}") from err
 
@@ -80,5 +84,7 @@ class MusicTrackerCoordinator(DataUpdateCoordinator[MusicTrackerData]):
             today=today,
             week=week,
             month=month,
+            year=year,
             last_played=last_played,
+            review_count=review_count,
         )

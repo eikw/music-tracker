@@ -24,6 +24,7 @@ def _make_playback(
     artist: str | None = "Pink Floyd",
     album: str | None = "The Dark Side of the Moon",
     duration_sec: float | None = 382.0,
+    position_sec: float | None = 0.0,
     content_type: str | None = "music",
     source_app: str | None = "Spotify",
     source_id: str | None = "com.spotify.music",
@@ -37,7 +38,7 @@ def _make_playback(
         artist=artist,
         album=album,
         duration_sec=duration_sec,
-        position_sec=0.0,
+        position_sec=position_sec,
         content_type=content_type,
         source_app=source_app,
         source_id=source_id,
@@ -419,3 +420,94 @@ async def test_youtube_video_requires_artist_title_pattern(hass: HomeAssistant) 
     )
 
     tracker.stop()
+
+
+async def test_long_track_resume_deduplication(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resuming a long track mid-playback after cooldown is deduplicated, but restarting from 0 is not."""
+    scrobbled: list[NormalizedPlayback] = []
+    fake_mono = 1000.0
+    monkeypatch.setattr("custom_components.music_tracker.tracker.time.monotonic", lambda: fake_mono)
+
+    async def _on_scrobble(playback: NormalizedPlayback, _played_at) -> None:
+        scrobbled.append(playback)
+
+    tracker = MusicTracker(
+        hass,
+        _on_scrobble,
+        TrackerConfig(min_play_seconds=5, dedup_cooldown_seconds=120, only_music=False),
+    )
+
+    # Start a 60-minute podcast/track and scrobble it
+    part1 = _make_playback(
+        entity_id="media_player.phone",
+        title="Long Episode",
+        artist="Host",
+        duration_sec=3600.0,
+        position_sec=100.0,
+    )
+    await tracker.handle_playback(part1)
+    fake_mono += 6.0
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 1
+
+    # Simulate session reset (idle/stopped) and resuming 30 minutes later at position 1800s
+    await tracker.handle_playback(_make_playback(entity_id="media_player.phone", is_playing=False, state_raw="idle"))
+    tracker._sessions.clear()
+    fake_mono += 1800.0
+
+    resumed = _make_playback(
+        entity_id="media_player.phone",
+        title="Long Episode",
+        artist="Host",
+        duration_sec=3600.0,
+        position_sec=1800.0,
+    )
+    await tracker.handle_playback(resumed)
+    fake_mono += 6.0
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=12))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 1  # deduplicated as mid-track resume
+
+    # Restarting from the beginning (position 2s) after cooldown scrobbles again
+    tracker._sessions.clear()
+    restarted = _make_playback(
+        entity_id="media_player.phone",
+        title="Long Episode",
+        artist="Host",
+        duration_sec=3600.0,
+        position_sec=2.0,
+    )
+    await tracker.handle_playback(restarted)
+    fake_mono += 6.0
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=18))
+    await hass.async_block_till_done()
+    assert len(scrobbled) == 2
+
+    tracker.stop()
+
+
+def test_ignored_artists_filter(hass: HomeAssistant) -> None:
+    """Plays whose artist is in ignored_artists are rejected case-insensitively."""
+    async def _noop(_p, _t) -> None:
+        return None
+
+    tracker = MusicTracker(
+        hass,
+        _noop,
+        TrackerConfig(ignored_artists=("Halcybella", "eliasundmickaVOD")),
+    )
+    assert (
+        tracker.should_track(
+            _make_playback(title="Some Clip", artist="halcybella")
+        )
+        is False
+    )
+    assert (
+        tracker.should_track(
+            _make_playback(title="Money", artist="Pink Floyd")
+        )
+        is True
+    )

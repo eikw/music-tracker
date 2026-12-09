@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "music_tracker"
 NAME: Final = "Music Tracker"
-VERSION: Final = "0.4.2"
+VERSION: Final = "0.5.0"
 
 DB_FILENAME: Final = "music_tracker.db"
 
@@ -18,6 +18,7 @@ CONF_ONLY_MUSIC: Final = "only_music"
 CONF_STRICT_CONTENT_TYPE: Final = "strict_content_type"
 CONF_REQUIRE_ARTIST: Final = "require_artist"
 CONF_IGNORED_SOURCES: Final = "ignored_sources"
+CONF_IGNORED_ARTISTS: Final = "ignored_artists"
 
 # Defaults
 DEFAULT_MIN_PLAY_SECONDS: Final = 30
@@ -26,6 +27,7 @@ DEFAULT_ONLY_MUSIC: Final = True
 DEFAULT_STRICT_CONTENT_TYPE: Final = False
 DEFAULT_REQUIRE_ARTIST: Final = True
 DEFAULT_IGNORED_SOURCES: Final[list[str]] = []
+DEFAULT_IGNORED_ARTISTS: Final[list[str]] = []
 
 # Short-track & session constants
 SHORT_TRACK_RATIO: Final = 0.5

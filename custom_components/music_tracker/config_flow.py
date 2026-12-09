@@ -27,12 +27,14 @@ from homeassistant.helpers.selector import (
 from .const import (
     CONF_DEDUP_COOLDOWN_SECONDS,
     CONF_ENTITIES,
+    CONF_IGNORED_ARTISTS,
     CONF_IGNORED_SOURCES,
     CONF_MIN_PLAY_SECONDS,
     CONF_ONLY_MUSIC,
     CONF_REQUIRE_ARTIST,
     CONF_STRICT_CONTENT_TYPE,
     DEFAULT_DEDUP_COOLDOWN_SECONDS,
+    DEFAULT_IGNORED_ARTISTS,
     DEFAULT_IGNORED_SOURCES,
     DEFAULT_MIN_PLAY_SECONDS,
     DEFAULT_ONLY_MUSIC,
@@ -107,6 +109,17 @@ def _build_schema(defaults: dict[str, Any]) -> vol.Schema:
                     mode=SelectSelectorMode.DROPDOWN,
                 )
             ),
+            vol.Optional(
+                CONF_IGNORED_ARTISTS,
+                default=defaults.get(CONF_IGNORED_ARTISTS, DEFAULT_IGNORED_ARTISTS),
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=[],
+                    multiple=True,
+                    custom_value=True,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
         }
     )
 
@@ -133,6 +146,11 @@ def _normalize_input(user_input: dict[str, Any]) -> dict[str, Any]:
         CONF_IGNORED_SOURCES: [
             str(item).strip()
             for item in user_input.get(CONF_IGNORED_SOURCES, [])
+            if str(item).strip()
+        ],
+        CONF_IGNORED_ARTISTS: [
+            str(item).strip()
+            for item in user_input.get(CONF_IGNORED_ARTISTS, [])
             if str(item).strip()
         ],
     }

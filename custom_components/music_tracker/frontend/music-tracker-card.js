@@ -1175,9 +1175,12 @@ class MusicTrackerLogCard extends HTMLElement {
     this._total = 0;
     this._offset = 0;
     this._search = "";
+    this._onlyReview = false;
+    this._reviewCount = 0;
     this._searchTimer = null;
     this._editingId = null;
     this._confirmDeleteId = null;
+    this._confirmDeleteFlagged = false;
     this._loading = false;
     this._busy = false;
     this._lastTriggerKey = null;
@@ -1254,6 +1257,16 @@ class MusicTrackerLogCard extends HTMLElement {
     if (titleEl) {
       titleEl.textContent = this._config.title;
     }
+    this._updateFilterButton();
+  }
+
+  _updateFilterButton() {
+    const btn = this._getEl("log-review-filter");
+    if (!btn) return;
+    btn.classList.toggle("active", this._onlyReview);
+    btn.setAttribute("aria-pressed", this._onlyReview ? "true" : "false");
+    btn.textContent =
+      this._reviewCount > 0 ? `⚠ Prüfen (${this._reviewCount})` : "⚠ Prüfen";
   }
 
   async _fetchPlays() {
@@ -1268,9 +1281,14 @@ class MusicTrackerLogCard extends HTMLElement {
       if (this._search.trim()) {
         payload.search = this._search.trim();
       }
+      if (this._onlyReview) {
+        payload.needs_review_only = true;
+      }
       const res = await this._hass.callWS(payload);
       this._plays = res?.plays || [];
       this._total = Number(res?.total || 0);
+      this._reviewCount = Number(res?.review_count ?? 0);
+      this._updateFilterButton();
       this._renderList();
     } catch (err) {
       console.warn("Music Tracker plays fetch failed:", err);
@@ -1336,13 +1354,89 @@ class MusicTrackerLogCard extends HTMLElement {
     }
   }
 
-  async _deletePlay(playId) {
+  async _verifyPlay(playId) {
     if (!this._hass || this._busy) return;
     this._busy = true;
     try {
       await this._hass.callWS({
+        type: "music_tracker/verify_play",
+        play_id: playId,
+      });
+      if (this._editingId === playId) {
+        this._editingId = null;
+      }
+      this._setStatus("Eintrag bestätigt.");
+      await this._fetchPlays();
+    } catch (err) {
+      this._setStatus(err?.message || "Fehler beim Bestätigen.", true);
+    } finally {
+      this._busy = false;
+    }
+  }
+
+  async _deleteFlaggedPlays() {
+    if (!this._hass || this._busy) return;
+    this._busy = true;
+    try {
+      const res = await this._hass.callWS({
+        type: "music_tracker/delete_flagged_plays",
+      });
+      this._confirmDeleteFlagged = false;
+      this._editingId = null;
+      this._confirmDeleteId = null;
+      this._offset = 0;
+      const count = Number(res?.deleted_count ?? 0);
+      this._setStatus(`${count} geflaggte Einträge gelöscht.`);
+      await this._fetchPlays();
+    } catch (err) {
+      this._setStatus(err?.message || "Fehler beim Löschen.", true);
+    } finally {
+      this._busy = false;
+    }
+  }
+
+  async _exportPlays(format) {
+    if (!this._hass || this._busy) return;
+    this._busy = true;
+    try {
+      const payload = {
+        type: "music_tracker/export_plays",
+        format,
+        needs_review_only: this._onlyReview,
+      };
+      if (this._search.trim()) {
+        payload.search = this._search.trim();
+      }
+      const res = await this._hass.callWS(payload);
+      const content = res?.content ?? "";
+      const filename = res?.filename || `music-tracker-export.${format}`;
+      const mime = format === "json" ? "application/json;charset=utf-8" : "text/csv;charset=utf-8";
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      this._setStatus(`${Number(res?.count ?? 0)} Einträge als ${format.toUpperCase()} exportiert.`);
+    } catch (err) {
+      this._setStatus(err?.message || "Fehler beim Export.", true);
+    } finally {
+      this._busy = false;
+    }
+  }
+
+  async _deletePlay(playId, { ignoreSource = false, ignoreArtist = false } = {}) {
+    if (!this._hass || this._busy) return;
+    this._busy = true;
+    try {
+      const res = await this._hass.callWS({
         type: "music_tracker/delete_play",
         play_id: playId,
+        ignore_source: ignoreSource,
+        ignore_artist: ignoreArtist,
       });
       this._confirmDeleteId = null;
       if (this._editingId === playId) {
@@ -1351,13 +1445,81 @@ class MusicTrackerLogCard extends HTMLElement {
       if (this._plays.length === 1 && this._offset > 0) {
         this._offset = Math.max(0, this._offset - this._config.limit);
       }
-      this._setStatus("Eintrag gelöscht.");
+      const ignored = [res?.ignored_source, res?.ignored_artist].filter(Boolean);
+      this._setStatus(
+        ignored.length
+          ? `Eintrag gelöscht (ignoriert: ${ignored.join(", ")}).`
+          : "Eintrag gelöscht."
+      );
       await this._fetchPlays();
     } catch (err) {
       this._setStatus(err?.message || "Fehler beim Löschen.", true);
     } finally {
       this._busy = false;
     }
+  }
+
+  _buildDeleteConfirm(entry) {
+    const box = document.createElement("div");
+    box.className = "delete-confirm-box";
+
+    const checks = document.createElement("div");
+    checks.className = "delete-confirm-checks";
+
+    let sourceCb = null;
+    if (entry.source_app) {
+      const lbl = document.createElement("label");
+      lbl.className = "edit-checkbox";
+      sourceCb = document.createElement("input");
+      sourceCb.type = "checkbox";
+      const txt = document.createElement("span");
+      txt.textContent = `App „${entry.source_app}“ zukünftig ignorieren`;
+      lbl.append(sourceCb, txt);
+      checks.appendChild(lbl);
+    }
+
+    let artistCb = null;
+    if (entry.artist) {
+      const lbl = document.createElement("label");
+      lbl.className = "edit-checkbox";
+      artistCb = document.createElement("input");
+      artistCb.type = "checkbox";
+      const txt = document.createElement("span");
+      txt.textContent = `Kanal/Artist „${entry.artist}“ zukünftig ignorieren`;
+      lbl.append(artistCb, txt);
+      checks.appendChild(lbl);
+    }
+
+    if (checks.childElementCount > 0) {
+      box.appendChild(checks);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "delete-confirm-actions";
+
+    const confirmBtn = document.createElement("button");
+    confirmBtn.type = "button";
+    confirmBtn.className = "btn btn-danger";
+    confirmBtn.textContent = "Löschen?";
+    confirmBtn.addEventListener("click", () =>
+      this._deletePlay(entry.id, {
+        ignoreSource: Boolean(sourceCb?.checked),
+        ignoreArtist: Boolean(artistCb?.checked),
+      })
+    );
+
+    const cancelDelBtn = document.createElement("button");
+    cancelDelBtn.type = "button";
+    cancelDelBtn.className = "btn";
+    cancelDelBtn.textContent = "Nein";
+    cancelDelBtn.addEventListener("click", () => {
+      this._confirmDeleteId = null;
+      this._renderList();
+    });
+
+    actions.append(confirmBtn, cancelDelBtn);
+    box.appendChild(actions);
+    return box;
   }
 
   _buildEditForm(entry) {
@@ -1452,17 +1614,72 @@ class MusicTrackerLogCard extends HTMLElement {
     return form;
   }
 
+  _renderReviewBar() {
+    const barEl = this._getEl("log-review-bar");
+    if (!barEl) return;
+    if (!this._onlyReview || this._reviewCount <= 0) {
+      barEl.replaceChildren();
+      barEl.style.display = "none";
+      this._confirmDeleteFlagged = false;
+      return;
+    }
+
+    barEl.style.display = "flex";
+    const info = document.createElement("span");
+    info.className = "review-bar-info";
+    info.textContent = `${this._reviewCount} Einträge warten auf Prüfung`;
+
+    const actions = document.createElement("div");
+    actions.className = "review-bar-actions";
+
+    if (this._confirmDeleteFlagged) {
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "btn btn-danger";
+      confirmBtn.textContent = `Wirklich alle ${this._reviewCount} löschen?`;
+      confirmBtn.addEventListener("click", () => this._deleteFlaggedPlays());
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn";
+      cancelBtn.textContent = "Abbrechen";
+      cancelBtn.addEventListener("click", () => {
+        this._confirmDeleteFlagged = false;
+        this._renderReviewBar();
+      });
+      actions.append(confirmBtn, cancelBtn);
+    } else {
+      const delAllBtn = document.createElement("button");
+      delAllBtn.type = "button";
+      delAllBtn.className = "btn btn-danger";
+      delAllBtn.textContent = "Alle geflaggten löschen";
+      delAllBtn.addEventListener("click", () => {
+        this._confirmDeleteFlagged = true;
+        this._renderReviewBar();
+      });
+      actions.appendChild(delAllBtn);
+    }
+
+    barEl.replaceChildren(info, actions);
+  }
+
   _renderList() {
     const listEl = this._getEl("log-list");
     const pagerEl = this._getEl("log-pager");
     if (!listEl || !pagerEl) return;
 
+    this._renderReviewBar();
+
     if (this._plays.length === 0) {
       const empty = document.createElement("p");
       empty.className = "empty";
-      empty.textContent = this._search.trim()
-        ? "Keine passenden Einträge gefunden."
-        : "Noch keine Einträge im Verlauf.";
+      if (this._onlyReview && !this._search.trim()) {
+        empty.textContent = "Keine prüfwürdigen Einträge vorhanden.";
+      } else if (this._search.trim()) {
+        empty.textContent = "Keine passenden Einträge gefunden.";
+      } else {
+        empty.textContent = "Noch keine Einträge im Verlauf.";
+      }
       listEl.replaceChildren(empty);
       pagerEl.replaceChildren();
       return;
@@ -1516,6 +1733,16 @@ class MusicTrackerLogCard extends HTMLElement {
       const btns = document.createElement("div");
       btns.className = "log-actions";
 
+      if (entry.needs_review) {
+        const verifyBtn = document.createElement("button");
+        verifyBtn.type = "button";
+        verifyBtn.className = "icon-btn verify-btn";
+        verifyBtn.title = "Als geprüft bestätigen";
+        verifyBtn.textContent = "✓";
+        verifyBtn.addEventListener("click", () => this._verifyPlay(entry.id));
+        btns.appendChild(verifyBtn);
+      }
+
       const editBtn = document.createElement("button");
       editBtn.type = "button";
       editBtn.className = "icon-btn";
@@ -1528,24 +1755,7 @@ class MusicTrackerLogCard extends HTMLElement {
       });
       btns.appendChild(editBtn);
 
-      if (this._confirmDeleteId === entry.id) {
-        const confirmBtn = document.createElement("button");
-        confirmBtn.type = "button";
-        confirmBtn.className = "btn btn-danger";
-        confirmBtn.textContent = "Löschen?";
-        confirmBtn.addEventListener("click", () => this._deletePlay(entry.id));
-
-        const cancelDelBtn = document.createElement("button");
-        cancelDelBtn.type = "button";
-        cancelDelBtn.className = "btn";
-        cancelDelBtn.textContent = "Nein";
-        cancelDelBtn.addEventListener("click", () => {
-          this._confirmDeleteId = null;
-          this._renderList();
-        });
-        btns.appendChild(confirmBtn);
-        btns.appendChild(cancelDelBtn);
-      } else {
+      if (this._confirmDeleteId !== entry.id) {
         const delBtn = document.createElement("button");
         delBtn.type = "button";
         delBtn.className = "icon-btn";
@@ -1563,6 +1773,10 @@ class MusicTrackerLogCard extends HTMLElement {
       mainRow.appendChild(btns);
       card.appendChild(mainRow);
 
+      if (this._confirmDeleteId === entry.id) {
+        card.appendChild(this._buildDeleteConfirm(entry));
+      }
+
       if (this._editingId === entry.id) {
         card.appendChild(this._buildEditForm(entry));
       }
@@ -1574,6 +1788,8 @@ class MusicTrackerLogCard extends HTMLElement {
 
     const totalPages = Math.max(1, Math.ceil(this._total / this._config.limit));
     const currentPage = Math.floor(this._offset / this._config.limit) + 1;
+    const pagerLeft = document.createElement("div");
+    pagerLeft.className = "pager-nav";
     if (totalPages > 1) {
       const prevBtn = document.createElement("button");
       prevBtn.type = "button";
@@ -1599,13 +1815,31 @@ class MusicTrackerLogCard extends HTMLElement {
         this._fetchPlays();
       });
 
-      pagerEl.replaceChildren(prevBtn, pageInfo, nextBtn);
+      pagerLeft.append(prevBtn, pageInfo, nextBtn);
     } else {
       const countInfo = document.createElement("span");
       countInfo.className = "page-info";
       countInfo.textContent = `${this._total} Einträge`;
-      pagerEl.replaceChildren(countInfo);
+      pagerLeft.appendChild(countInfo);
     }
+
+    const exportWrap = document.createElement("div");
+    exportWrap.className = "export-actions";
+    const csvBtn = document.createElement("button");
+    csvBtn.type = "button";
+    csvBtn.className = "btn";
+    csvBtn.textContent = "CSV";
+    csvBtn.title = "Verlauf als CSV exportieren";
+    csvBtn.addEventListener("click", () => this._exportPlays("csv"));
+    const jsonBtn = document.createElement("button");
+    jsonBtn.type = "button";
+    jsonBtn.className = "btn";
+    jsonBtn.textContent = "JSON";
+    jsonBtn.title = "Verlauf als JSON exportieren";
+    jsonBtn.addEventListener("click", () => this._exportPlays("json"));
+    exportWrap.append(csvBtn, jsonBtn);
+
+    pagerEl.replaceChildren(pagerLeft, exportWrap);
   }
 
   _render() {
@@ -1633,6 +1867,30 @@ class MusicTrackerLogCard extends HTMLElement {
           font-weight: 600;
           color: var(--primary-text-color);
           margin: 0;
+        }
+        .header-controls {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 8px;
+        }
+        .filter-btn {
+          padding: 6px 10px;
+          border-radius: 8px;
+          border: 1px solid var(--divider-color, rgba(127, 127, 127, 0.35));
+          background: var(--card-background-color, transparent);
+          color: var(--primary-text-color);
+          font-size: 0.82rem;
+          font-weight: 500;
+          font-family: inherit;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .filter-btn.active {
+          border-color: var(--warning-color, #ed6c02);
+          background: rgba(237, 108, 2, 0.16);
+          color: var(--warning-color, #ed6c02);
+          font-weight: 600;
         }
         .search-input {
           padding: 6px 10px;
@@ -1731,6 +1989,58 @@ class MusicTrackerLogCard extends HTMLElement {
           font-size: 0.95rem;
           line-height: 1;
         }
+        .verify-btn {
+          color: var(--success-color, #2e7d32);
+          font-weight: 700;
+        }
+        .review-bar {
+          display: none;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          margin-bottom: 10px;
+          padding: 8px 10px;
+          border-radius: 8px;
+          background: rgba(237, 108, 2, 0.12);
+        }
+        .review-bar-info {
+          font-size: 0.82rem;
+          color: var(--primary-text-color);
+          font-weight: 500;
+        }
+        .review-bar-actions {
+          display: flex;
+          gap: 6px;
+        }
+        .delete-confirm-box {
+          margin-top: 8px;
+          padding-top: 8px;
+          border-top: 1px solid var(--divider-color, rgba(127, 127, 127, 0.25));
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+        }
+        .delete-confirm-checks {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+        .delete-confirm-checks .edit-checkbox {
+          margin-top: 0;
+        }
+        .delete-confirm-actions {
+          display: flex;
+          gap: 6px;
+        }
+        .pager-nav,
+        .export-actions {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
         .icon-btn:hover {
           background: rgba(127, 127, 127, 0.15);
         }
@@ -1811,13 +2121,33 @@ class MusicTrackerLogCard extends HTMLElement {
       <ha-card>
         <div class="header">
           <h2 id="log-title" class="title"></h2>
-          <input id="log-search" class="search-input" type="search" placeholder="Suchen…" />
+          <div class="header-controls">
+            <button
+              id="log-review-filter"
+              class="filter-btn"
+              type="button"
+              aria-pressed="false"
+              title="Nur Einträge mit Prüfen-Markierung anzeigen"
+            >⚠ Prüfen</button>
+            <input id="log-search" class="search-input" type="search" placeholder="Suchen…" />
+          </div>
         </div>
         <div id="log-status" class="status"></div>
+        <div id="log-review-bar" class="review-bar"></div>
         <div id="log-list" class="log-list"></div>
         <div id="log-pager" class="pager"></div>
       </ha-card>
     `;
+
+    const filterBtn = this._getEl("log-review-filter");
+    if (filterBtn) {
+      filterBtn.addEventListener("click", () => {
+        this._onlyReview = !this._onlyReview;
+        this._offset = 0;
+        this._updateFilterButton();
+        this._fetchPlays();
+      });
+    }
 
     const searchInput = this._getEl("log-search");
     if (searchInput) {
