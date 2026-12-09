@@ -241,44 +241,45 @@ class MusicTrackerDatabase:
                 unsplit_exceptions=unsplit_exceptions,
             )
 
-        if "needs_review" not in existing_cols or "user_verified" not in existing_cols:
-            async with conn.execute(
-                """
-                SELECT DISTINCT LOWER(pa.artist) AS artist_lower
-                FROM play_artists pa
-                JOIN plays p ON p.id = pa.play_id
-                WHERE LOWER(TRIM(COALESCE(p.artist, ''))) = LOWER(pa.artist)
-                """
-            ) as cursor:
-                standalone_artists = frozenset(
-                    {str(row["artist_lower"]) async for row in cursor}
-                )
-            async with conn.execute(
-                """
-                SELECT id, artist, title, album, duration_sec, source_app
-                FROM plays
-                WHERE is_manual = 0
-                  AND user_verified = 0
-                  AND needs_review = 0
-                """
-            ) as cursor:
-                review_rows = await cursor.fetchall()
-            for row in review_rows:
-                _, split_conf = split_artists_with_confidence(
-                    row["artist"],
-                    str(row["title"]),
-                    unsplit_exceptions=unsplit_exceptions,
-                    known_artists=standalone_artists,
-                )
-                meta_conf = compute_metadata_confidence(
-                    str(row["title"]),
-                    row["artist"],
-                    album=row["album"],
-                    duration_sec=row["duration_sec"],
-                    source_app=row["source_app"],
-                )
-                combined_conf = round(min(split_conf, meta_conf), 2)
-                flagged = 1 if combined_conf < LOW_CONFIDENCE_THRESHOLD else 0
+        async with conn.execute(
+            """
+            SELECT DISTINCT LOWER(pa.artist) AS artist_lower
+            FROM play_artists pa
+            JOIN plays p ON p.id = pa.play_id
+            WHERE LOWER(TRIM(COALESCE(p.artist, ''))) = LOWER(pa.artist)
+            """
+        ) as cursor:
+            standalone_artists = frozenset(
+                {str(row["artist_lower"]) async for row in cursor}
+            )
+        async with conn.execute(
+            """
+            SELECT id, artist, title, album, duration_sec, source_app, parse_confidence
+            FROM plays
+            WHERE is_manual = 0
+              AND user_verified = 0
+              AND needs_review = 0
+            """
+        ) as cursor:
+            review_rows = await cursor.fetchall()
+        for row in review_rows:
+            _, split_conf = split_artists_with_confidence(
+                row["artist"],
+                str(row["title"]),
+                unsplit_exceptions=unsplit_exceptions,
+                known_artists=standalone_artists,
+            )
+            meta_conf = compute_metadata_confidence(
+                str(row["title"]),
+                row["artist"],
+                album=row["album"],
+                duration_sec=row["duration_sec"],
+                source_app=row["source_app"],
+            )
+            existing_conf = float(row["parse_confidence"])
+            combined_conf = round(min(existing_conf, split_conf, meta_conf), 2)
+            flagged = 1 if combined_conf < LOW_CONFIDENCE_THRESHOLD else 0
+            if flagged or combined_conf < existing_conf:
                 await conn.execute(
                     "UPDATE plays SET parse_confidence = ?, needs_review = ? WHERE id = ?",
                     (combined_conf, flagged, int(row["id"])),

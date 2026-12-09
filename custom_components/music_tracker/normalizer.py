@@ -338,7 +338,7 @@ def requires_artist_title_pattern(playback: NormalizedPlayback) -> bool:
 
 
 _VIDEO_TITLE_HINT_RE = re.compile(
-    r"(?:\b(?:kanal|vod|vlog|gameplay|reaction|livestream|podcast|folge|episode|unboxing|tutorial|let'?s\s+play|update\s+zur)\b|\b(?:part|teil)\s*\d+\b)",
+    r"(?:\b(?:kanal|vod|vlog|gameplay|reaction|livestream|podcast|folge|episode|unboxing|tutorial|let'?s\s+play|update\s+zur|ganze\s+wahrheit|making\s+of|behind\s+the\s+scenes|compilation)\b|\b(?:part|teil|staffel)\s*\d+\b|\bep\.?\s*\d+\b)",
     re.IGNORECASE,
 )
 _ALL_CAPS_WORDS_RE = re.compile(r"\b[A-ZÄÖÜ]{3,}(?:[\s,]+[A-ZÄÖÜ]{3,})+\b")
@@ -346,6 +346,34 @@ _CHANNEL_ARTIST_SUFFIX_RE = re.compile(
     r"(?:vod|tv|lp|gaming|channel|kanal|clips)$",
     re.IGNORECASE,
 )
+_HASHTAG_RE = re.compile(r"(?:^|\s)#\w{2,}")
+_NUMERIC_ARTIST_RE = re.compile(r"^#?\d+$")
+_EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+_TRUSTED_MUSIC_APPS: frozenset[str] = frozenset(
+    {
+        "youtube music",
+        "spotify",
+        "apple music",
+        "tidal",
+        "deezer",
+        "soundcloud",
+        "amazon music",
+        "plexamp",
+        "foobar2000",
+        "symfonium",
+        "qobuz",
+        "bandcamp",
+        "poweramp",
+        "pandora",
+    }
+)
+
+
+def _is_trusted_music_app(source_app: str | None) -> bool:
+    """Return True if source_app is a dedicated music streaming/player app."""
+    if not source_app:
+        return False
+    return source_app.strip().lower() in _TRUSTED_MUSIC_APPS
 
 
 def compute_metadata_confidence(
@@ -356,23 +384,48 @@ def compute_metadata_confidence(
     duration_sec: float | None = None,
     source_app: str | None = None,
 ) -> float:
-    """Estimate confidence that an unidentified playback is an actual music track."""
-    if source_app is not None or album:
-        return 1.0
+    """Estimate confidence that a playback is an actual music track."""
+    trusted_with_album = _is_trusted_music_app(source_app) and bool(album)
+    untrusted_source = not _is_trusted_music_app(source_app)
 
     conf = 1.0
-    if duration_sec is not None and duration_sec > 900:
-        conf -= 0.60
+    if duration_sec is not None:
+        if duration_sec > 2700:
+            conf -= 0.60
+        elif duration_sec > 900:
+            conf -= 0.35 if trusted_with_album else 0.60
+        elif duration_sec < 20 and (untrusted_source or not album):
+            conf -= 0.25
 
     if title:
         stripped_title = title.strip()
         if _VIDEO_TITLE_HINT_RE.search(stripped_title):
-            conf -= 0.60
-        if _ALL_CAPS_WORDS_RE.search(stripped_title) or stripped_title.endswith(("...", "…")):
             conf -= 0.55
+        if _ALL_CAPS_WORDS_RE.search(stripped_title) or stripped_title.endswith(("...", "…")):
+            conf -= 0.30 if trusted_with_album else 0.55
+        if "|" in stripped_title:
+            conf -= 0.55
+        if _HASHTAG_RE.search(stripped_title):
+            conf -= 0.55
+        if _EMOJI_RE.search(stripped_title):
+            conf -= 0.40
 
-    if artist and _CHANNEL_ARTIST_SUFFIX_RE.search(artist.strip()):
-        conf -= 0.55
+    if artist:
+        stripped_artist = artist.strip()
+        if _CHANNEL_ARTIST_SUFFIX_RE.search(stripped_artist) and (
+            untrusted_source or not album
+        ):
+            conf -= 0.55
+        if _NUMERIC_ARTIST_RE.match(stripped_artist):
+            conf -= 0.60
+        if _ALL_CAPS_WORDS_RE.search(stripped_artist):
+            conf -= 0.30 if trusted_with_album else 0.55
+        if _EMOJI_RE.search(stripped_artist):
+            conf -= 0.40
+        if (untrusted_source and not album) and (
+            len(stripped_artist) > 50 or len(stripped_artist.split()) > 6
+        ):
+            conf -= 0.50
 
     return round(max(0.0, min(1.0, conf)), 2)
 
@@ -435,12 +488,15 @@ def parse_artist_title_with_confidence(
     elif sep_count >= 3:
         conf -= 0.50
 
-    if len(artist) > 50 or len(artist.split()) > 6:
+    artist_words = len(artist.split())
+    if len(artist) > 50 or artist_words > 6:
         conf -= 0.50
+    elif artist_words >= 5:
+        conf -= 0.35
     if len(artist) <= 1 or len(cleaned_title) <= 1:
         conf -= 0.35
-    if "|" in artist or "#" in artist:
-        conf -= 0.35
+    if "|" in artist or "#" in artist or "|" in cleaned_title or _HASHTAG_RE.search(cleaned_title):
+        conf -= 0.50
 
     return artist, cleaned_title, round(max(0.0, min(1.0, conf)), 2)
 

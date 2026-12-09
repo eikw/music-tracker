@@ -397,3 +397,75 @@ def test_parse_artist_title_with_confidence() -> None:
     )
     assert long_prefix is not None
     assert long_prefix[2] < 0.5
+
+
+def test_compute_metadata_confidence_flags_videos_and_podcasts() -> None:
+    """Tightened metadata confidence flags YouTube videos, browser podcasts, and shorts."""
+    from custom_components.music_tracker.normalizer import compute_metadata_confidence
+
+    # Browser podcast with pipe, podcast hint, #295 artist, and long duration
+    assert (
+        compute_metadata_confidence(
+            "Ich hasse mein Android Handy | Listen to the Podcast on Spotify",
+            "#295",
+            duration_sec=84 * 60 + 46,
+            source_app="com.android.chrome",
+        )
+        < 0.5
+    )
+
+    # YouTube video with Artist - Title pattern, ALL-CAPS words in artist, and 60m duration
+    assert (
+        compute_metadata_confidence(
+            "Der Mann, der Gott wurde",
+            "Die GANZE Wahrheit über DOCTOR DOOM",
+            duration_sec=60 * 60 + 12,
+            source_app="com.google.android.youtube",
+        )
+        < 0.5
+    )
+
+    # Desktop short clip with emojis, hashtag, and <20s duration
+    assert (
+        compute_metadata_confidence(
+            "PITBULL Terrier 🦊🐰❤️ #Zootopia",
+            "Halcybella",
+            duration_sec=14.0,
+            source_app=None,
+        )
+        < 0.5
+    )
+
+    # Spotify podcast even with album metadata
+    assert (
+        compute_metadata_confidence(
+            "Folge 42: Warum Android nervt",
+            "Tech Podcast",
+            album="Tech Podcast",
+            duration_sec=50 * 60,
+            source_app="Spotify",
+        )
+        < 0.5
+    )
+
+    # Legitimate music tracks remain above threshold
+    assert (
+        compute_metadata_confidence(
+            "LIVIN' LAUGHIN' LOVIN'",
+            "Bilmuri und Hastings",
+            album="LIVIN' LAUGHIN' LOVIN'",
+            duration_sec=167.0,
+            source_app="YouTube Music",
+        )
+        >= 0.5
+    )
+    assert (
+        compute_metadata_confidence(
+            "Echoes",
+            "Pink Floyd",
+            album="Meddle",
+            duration_sec=23 * 60 + 32,
+            source_app="Spotify",
+        )
+        >= 0.5
+    )

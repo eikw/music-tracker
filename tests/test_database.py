@@ -371,4 +371,38 @@ async def test_database_low_confidence_flag_statistics_and_manual_edit(
     stats_with_yt = await db.async_get_period_statistics("all", now)
     assert stats_with_yt.play_count == 2  # only the 2 verified Zeal & Ador plays
 
+    # YouTube / browser podcast entries are also flagged even when source_app is set
+    yt_doom_id = await db.async_record_play(
+        played_at=now + timedelta(minutes=20),
+        title="Der Mann, der Gott wurde",
+        artist="Die GANZE Wahrheit über DOCTOR DOOM",
+        album=None,
+        duration_sec=3612.0,
+        entity_id="media_player.phone",
+        source_app="com.google.android.youtube",
+    )
+    chrome_pod_id = await db.async_record_play(
+        played_at=now + timedelta(minutes=25),
+        title="Ich hasse mein Android Handy | Listen to the Podcast on Spotify",
+        artist="#295",
+        album=None,
+        duration_sec=5086.0,
+        entity_id="media_player.phone",
+        source_app="com.android.chrome",
+    )
+    desktop_short_id = await db.async_record_play(
+        played_at=now + timedelta(minutes=30),
+        title="PITBULL Terrier 🦊🐰❤️ #Zootopia",
+        artist="Halcybella",
+        album=None,
+        duration_sec=14.0,
+        entity_id="media_player.desktop",
+        source_app=None,
+    )
+    entries_extra, _ = await db.async_get_plays(limit=10, offset=0)
+    by_id_extra = {e.id: e for e in entries_extra}
+    assert by_id_extra[yt_doom_id].needs_review is True
+    assert by_id_extra[chrome_pod_id].needs_review is True
+    assert by_id_extra[desktop_short_id].needs_review is True
+
     await db.async_close()
