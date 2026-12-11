@@ -28,6 +28,7 @@ def _make_playback(
     content_type: str | None = "music",
     source_app: str | None = "Spotify",
     source_id: str | None = "com.spotify.music",
+    content_id: str | None = None,
 ) -> NormalizedPlayback:
     """Create a NormalizedPlayback instance for testing."""
     return NormalizedPlayback(
@@ -42,6 +43,7 @@ def _make_playback(
         content_type=content_type,
         source_app=source_app,
         source_id=source_id,
+        content_id=content_id,
     )
 
 
@@ -400,6 +402,19 @@ async def test_youtube_video_requires_artist_title_pattern(hass: HomeAssistant) 
         source_id="chrome.exe",
     )
     assert tracker.should_track(desktop_browser_album) is True
+
+    # YouTube Shorts URL is filtered out even if title matches 'Artist - Title'
+    yt_short_url = _make_playback(
+        entity_id="media_player.buro_desktop_medien",
+        title="Billie Eilish - Birds of a Feather",
+        artist="Billie Eilish",
+        album=None,
+        content_type=None,
+        source_app="YouTube",
+        source_id="YouTube",
+        content_id="https://www.youtube.com/shorts/xyz789",
+    )
+    assert tracker.should_track(yt_short_url) is False
 
     # Unknown source where artist is set and title still includes 'Artist - Title (Offizielles Video)'
     redundant_prefix = _make_playback(

@@ -9,6 +9,7 @@ from custom_components.music_tracker.normalizer import (
     is_browser_source,
     is_last_notification_sensor,
     is_media_session_sensor,
+    is_youtube_shorts_url,
     is_youtube_video_source,
     normalize_state,
     parse_artist_title,
@@ -345,6 +346,44 @@ def test_normalize_media_player_infers_source_and_ignores_automatic() -> None:
     res_browser = normalize_state(browser_spotify)
     assert res_browser is not None
     assert res_browser.source_app == "Spotify"
+
+    desktop_chromium = State(
+        "media_player.buro_desktop_medien",
+        "playing",
+        {
+            "media_title": "The Laufey situation is crazy!",
+            "media_artist": "Sybaris Central",
+            "media_album_name": "",
+            "source": "Automatic",
+            "source_list": ["Automatic", "chromium"],
+        },
+    )
+    res_chromium = normalize_state(desktop_chromium)
+    assert res_chromium is not None
+    assert res_chromium.source_app == "chromium"
+    assert is_browser_source(res_chromium.source_app, res_chromium.source_id) is True
+
+    ambiguous_source_list = State(
+        "media_player.buro_desktop_medien",
+        "playing",
+        {
+            "media_title": "Some Song",
+            "source": "Automatic",
+            "source_list": ["Automatic", "chromium", "spotify"],
+        },
+    )
+    res_ambiguous = normalize_state(ambiguous_source_list)
+    assert res_ambiguous is not None
+    assert res_ambiguous.source_app is None
+
+
+def test_is_youtube_shorts_url() -> None:
+    """Detect YouTube Shorts URLs reliably without flagging regular videos."""
+    assert is_youtube_shorts_url("https://www.youtube.com/shorts/abc123") is True
+    assert is_youtube_shorts_url("https://m.youtube.com/shorts/abc123?feature=share") is True
+    assert is_youtube_shorts_url("https://www.youtube.com/watch?v=abc123") is False
+    assert is_youtube_shorts_url("https://example.com/shorts/abc123") is False
+    assert is_youtube_shorts_url(None) is False
 
 
 def test_split_artists_with_confidence() -> None:

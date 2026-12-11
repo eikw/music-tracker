@@ -280,6 +280,16 @@ def split_artists(
     return entries
 
 
+def is_youtube_shorts_url(content_id: str | None) -> bool:
+    """Return True if content_id is a YouTube Shorts URL."""
+    if not content_id:
+        return False
+    cid_lower = content_id.strip().lower()
+    return ("youtube.com" in cid_lower or "youtu.be" in cid_lower) and (
+        "/shorts/" in cid_lower or cid_lower.endswith("/shorts")
+    )
+
+
 def is_youtube_video_source(
     source_app: str | None,
     source_id: str | None = None,
@@ -615,6 +625,15 @@ def _resolve_media_player_source(
         source_app = inferred
     else:
         source_app = _map_app(source_attr)
+        if source_app is None and isinstance(attrs.get("source_list"), (list, tuple)):
+            candidates = [
+                mapped
+                for raw in attrs["source_list"]
+                if isinstance(raw, str)
+                and (mapped := _map_app(_clean_str(raw))) is not None
+            ]
+            if len(candidates) == 1:
+                source_app = candidates[0]
 
     source_id = app_id or source_attr or source_app
     return source_app, source_id

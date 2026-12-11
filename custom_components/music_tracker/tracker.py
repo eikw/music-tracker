@@ -25,6 +25,7 @@ from .const import (
 from .normalizer import (
     NormalizedPlayback,
     compute_metadata_confidence,
+    is_youtube_shorts_url,
     parse_artist_title_with_confidence,
     requires_artist_title_pattern,
     strip_redundant_artist_prefix,
@@ -132,6 +133,9 @@ class MusicTracker:
     def _passes_filters(self, playback: NormalizedPlayback) -> bool:
         """Return True if a resolved playback passes all configured filters."""
         if not playback.title:
+            return False
+
+        if is_youtube_shorts_url(playback.content_id):
             return False
 
         if self.config.require_artist and not playback.artist:
