@@ -683,26 +683,37 @@ class MusicTrackerStatsCard extends HTMLElement {
       const rowTop = document.createElement("div");
       rowTop.className = "ranked-top";
 
+      const labelText = labelFn(item) ?? "";
+      const subText = subLabelFn ? subLabelFn(item) : null;
+
       const labelWrap = document.createElement("span");
       labelWrap.className = "ranked-label";
+      labelWrap.title = subText ? `${labelText} ${subText}` : labelText;
       const rankSpan = document.createElement("span");
       rankSpan.className = "rank";
       rankSpan.textContent = `${index + 1}.`;
       const nameSpan = document.createElement("span");
       nameSpan.className = "name";
-      nameSpan.textContent = labelFn(item);
+      nameSpan.textContent = labelText;
       labelWrap.appendChild(rankSpan);
       labelWrap.appendChild(nameSpan);
 
-      if (subLabelFn) {
-        const subText = subLabelFn(item);
-        if (subText) {
-          const subSpan = document.createElement("span");
-          subSpan.className = "sub";
-          subSpan.textContent = subText;
-          labelWrap.appendChild(subSpan);
-        }
+      let subSpan = null;
+      if (subText) {
+        subSpan = document.createElement("span");
+        subSpan.className = "sub";
+        subSpan.textContent = subText;
+        labelWrap.appendChild(subSpan);
       }
+
+      labelWrap.addEventListener("click", () => {
+        const isTruncated =
+          nameSpan.scrollWidth > nameSpan.clientWidth ||
+          (subSpan !== null && subSpan.scrollWidth > subSpan.clientWidth);
+        if (isTruncated || labelWrap.classList.contains("expanded")) {
+          labelWrap.classList.toggle("expanded");
+        }
+      });
 
       const countSpan = document.createElement("span");
       countSpan.className = "count";
@@ -903,7 +914,11 @@ class MusicTrackerStatsCard extends HTMLElement {
         }
         .sections-grid {
           display: grid;
+          grid-template-columns: minmax(0, 1fr);
           gap: 14px;
+        }
+        .section {
+          min-width: 0;
         }
         .section-title {
           margin: 0 0 8px 0;
@@ -915,13 +930,18 @@ class MusicTrackerStatsCard extends HTMLElement {
         }
         .ranked-list {
           display: grid;
+          grid-template-columns: minmax(0, 1fr);
           gap: 7px;
+        }
+        .ranked-item {
+          min-width: 0;
         }
         .ranked-top {
           display: flex;
           align-items: baseline;
           justify-content: space-between;
           gap: 8px;
+          min-width: 0;
           font-size: 0.88rem;
           margin-bottom: 3px;
         }
@@ -931,6 +951,17 @@ class MusicTrackerStatsCard extends HTMLElement {
           gap: 5px;
           min-width: 0;
           overflow: hidden;
+          cursor: pointer;
+        }
+        .ranked-label.expanded {
+          flex-wrap: wrap;
+        }
+        .ranked-label.expanded .name,
+        .ranked-label.expanded .sub {
+          white-space: normal;
+          overflow: visible;
+          text-overflow: clip;
+          word-break: break-word;
         }
         .rank {
           color: var(--secondary-text-color);
@@ -940,6 +971,7 @@ class MusicTrackerStatsCard extends HTMLElement {
         .name {
           color: var(--primary-text-color);
           font-weight: 500;
+          min-width: 0;
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
@@ -947,6 +979,7 @@ class MusicTrackerStatsCard extends HTMLElement {
         .sub {
           color: var(--secondary-text-color);
           font-size: 0.8rem;
+          min-width: 0;
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;

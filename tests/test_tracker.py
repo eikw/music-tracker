@@ -12,6 +12,7 @@ from custom_components.music_tracker.normalizer import NormalizedPlayback
 from custom_components.music_tracker.tracker import MusicTracker, TrackerConfig
 
 if TYPE_CHECKING:
+    import pytest
     from homeassistant.core import HomeAssistant
 
 

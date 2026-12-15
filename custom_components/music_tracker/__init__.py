@@ -70,6 +70,7 @@ from .const import (
     SERVICE_LOG_PLAY,
     SERVICE_UPDATE_PLAY,
     VALID_PERIODS,
+    VERSION,
 )
 from .coordinator import (
     MusicTrackerConfigEntry,
@@ -206,7 +207,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             ]
         )
     if "frontend" in hass.config.components:
-        add_extra_js_url(hass, FRONTEND_URL_PATH)
+        add_extra_js_url(hass, f"{FRONTEND_URL_PATH}?v={VERSION}")
 
     async def _handle_get_statistics(call: ServiceCall) -> ServiceResponse:
         runtime = _get_loaded_runtime(hass)

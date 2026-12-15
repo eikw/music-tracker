@@ -24,7 +24,7 @@ from .const import (
 )
 
 if TYPE_CHECKING:
-    from .coordinator import MusicTrackerRuntimeData
+    from .coordinator import MusicTrackerConfigEntry, MusicTrackerRuntimeData
     from .database import MusicTrackerDatabase
 
 
@@ -41,7 +41,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_export_plays)
 
 
-def _get_loaded_entry(hass: HomeAssistant):
+def _get_loaded_entry(hass: HomeAssistant) -> MusicTrackerConfigEntry | None:
     """Return the active loaded config entry, if any."""
     for entry in hass.config_entries.async_entries(DOMAIN):
         if entry.state is ConfigEntryState.LOADED:
