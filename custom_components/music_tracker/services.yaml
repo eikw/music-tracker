@@ -105,3 +105,14 @@ delete_play:
         number:
           min: 1
           mode: box
+
+backfill_musicbrainz:
+  fields:
+    limit:
+      required: false
+      default: 50
+      selector:
+        number:
+          min: 1
+          max: 500
+          mode: box

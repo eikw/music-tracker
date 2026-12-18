@@ -39,6 +39,30 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_delete_play)
     websocket_api.async_register_command(hass, ws_delete_flagged_plays)
     websocket_api.async_register_command(hass, ws_export_plays)
+    websocket_api.async_register_command(hass, ws_backfill_musicbrainz)
+
+
+def _serialize_metadata(metadata: Any) -> dict[str, Any] | None:
+    """Serialize TrackMetadata for the log editor WebSocket response."""
+    if metadata is None:
+        return None
+    return {
+        "status": metadata.status,
+        "recording_mbid": metadata.recording_mbid,
+        "release_mbid": metadata.release_mbid,
+        "artist_mbid": metadata.artist_mbid,
+        "mb_title": metadata.mb_title,
+        "mb_artist": metadata.mb_artist,
+        "mb_album": metadata.mb_album,
+        "release_year": metadata.release_year,
+        "release_type": metadata.release_type,
+        "artist_country": metadata.artist_country,
+        "artist_type": metadata.artist_type,
+        "isrc": metadata.isrc,
+        "match_score": metadata.match_score,
+        "disambiguation": metadata.disambiguation,
+        "genres": list(metadata.genres),
+    }
 
 
 def _get_loaded_entry(hass: HomeAssistant) -> MusicTrackerConfigEntry | None:
@@ -164,11 +188,12 @@ async def ws_get_plays(
     msg: dict[str, Any],
 ) -> None:
     """Return paginated play log entries."""
-    database = _get_loaded_database(hass)
-    if database is None:
+    runtime = _get_loaded_runtime(hass)
+    if runtime is None:
         connection.send_error(msg["id"], "not_loaded", "Music Tracker is not loaded")
         return
 
+    database = runtime.database
     entries, total = await database.async_get_plays(
         limit=msg["limit"],
         offset=msg["offset"],
@@ -181,6 +206,9 @@ async def ws_get_plays(
         {
             "total": total,
             "review_count": review_count,
+            "musicbrainz_enabled": bool(
+                runtime.enricher is not None and runtime.enricher.enabled
+            ),
             "plays": [
                 {
                     "id": entry.id,
@@ -198,6 +226,7 @@ async def ws_get_plays(
                     "area_name": entry.area_name,
                     "parse_confidence": entry.parse_confidence,
                     "needs_review": entry.needs_review,
+                    "musicbrainz": _serialize_metadata(entry.metadata),
                 }
                 for entry in entries
             ],
@@ -285,6 +314,15 @@ async def ws_update_play(
     if not updated:
         connection.send_error(msg["id"], "not_found", "Play entry not found")
         return
+
+    if runtime.enricher is not None:
+        await runtime.enricher.async_enqueue_play(
+            play_id=msg["play_id"],
+            title=title,
+            artist=update_kwargs["artist"],
+            album=update_kwargs["album"],
+            duration_sec=update_kwargs["duration_sec"],
+        )
 
     await runtime.coordinator.async_refresh()
     connection.send_result(msg["id"], {"updated": True})
@@ -498,3 +536,31 @@ async def ws_export_plays(
             "content": content,
         },
     )
+
+
+@ws_decorators.websocket_command(
+    {
+        vol.Required("type"): "music_tracker/backfill_musicbrainz",
+        vol.Optional("limit", default=50): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=500)
+        ),
+    }
+)
+@ws_decorators.async_response
+async def ws_backfill_musicbrainz(
+    hass: HomeAssistant,
+    connection: ws_connection.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Queue existing unenriched plays for MusicBrainz metadata lookup."""
+    runtime = _get_loaded_runtime(hass)
+    if runtime is None:
+        connection.send_error(msg["id"], "not_loaded", "Music Tracker is not loaded")
+        return
+
+    if runtime.enricher is None or not runtime.enricher.enabled:
+        connection.send_result(msg["id"], {"queued": 0, "enabled": False})
+        return
+
+    queued = await runtime.enricher.async_backfill(limit=int(msg["limit"]))
+    connection.send_result(msg["id"], {"queued": queued, "enabled": True})

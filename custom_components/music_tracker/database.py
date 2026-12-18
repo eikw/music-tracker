@@ -30,6 +30,35 @@ _UNSET = _Unset.TOKEN
 
 
 @dataclass(frozen=True, slots=True)
+class TrackMetadata:
+    """Enriched MusicBrainz metadata for a track."""
+
+    id: int
+    lookup_key: str
+    status: str
+    recording_mbid: str | None = None
+    release_mbid: str | None = None
+    artist_mbid: str | None = None
+    mb_title: str | None = None
+    mb_artist: str | None = None
+    mb_album: str | None = None
+    release_year: int | None = None
+    release_type: str | None = None
+    artist_country: str | None = None
+    artist_type: str | None = None
+    isrc: str | None = None
+    match_score: int | None = None
+    disambiguation: str | None = None
+    genres: tuple[str, ...] = ()
+    fetched_at: str = ""
+
+
+def build_metadata_lookup_key(artist: str | None, title: str) -> str:
+    """Build a normalized lookup key for track metadata caching."""
+    return f"{(artist or '').strip().lower()}:::{title.strip().lower()}"
+
+
+@dataclass(frozen=True, slots=True)
 class PlayEntry:
     """Single recorded play entry from the database."""
 
@@ -48,6 +77,7 @@ class PlayEntry:
     featured: str | None = None
     parse_confidence: float = 1.0
     needs_review: bool = False
+    metadata: TrackMetadata | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +169,43 @@ class MusicTrackerDatabase:
         await conn.execute("PRAGMA foreign_keys=ON;")
         await conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS track_metadata (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                lookup_key TEXT UNIQUE NOT NULL,
+                status TEXT NOT NULL,
+                recording_mbid TEXT,
+                release_mbid TEXT,
+                artist_mbid TEXT,
+                mb_title TEXT,
+                mb_artist TEXT,
+                mb_album TEXT,
+                release_year INTEGER,
+                release_type TEXT,
+                artist_country TEXT,
+                artist_type TEXT,
+                isrc TEXT,
+                match_score INTEGER,
+                disambiguation TEXT,
+                fetched_at TEXT NOT NULL
+            );
+            """
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_track_metadata_status ON track_metadata(status);"
+        )
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS track_genres (
+                metadata_id INTEGER NOT NULL,
+                genre TEXT NOT NULL,
+                vote_count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (metadata_id, genre),
+                FOREIGN KEY (metadata_id) REFERENCES track_metadata(id) ON DELETE CASCADE
+            );
+            """
+        )
+        await conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS plays (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 played_at TEXT NOT NULL,
@@ -154,7 +221,8 @@ class MusicTrackerDatabase:
                 content_id TEXT,
                 parse_confidence REAL NOT NULL DEFAULT 1.0,
                 needs_review INTEGER NOT NULL DEFAULT 0,
-                user_verified INTEGER NOT NULL DEFAULT 0
+                user_verified INTEGER NOT NULL DEFAULT 0,
+                metadata_id INTEGER REFERENCES track_metadata(id) ON DELETE SET NULL
             );
             """
         )
@@ -168,6 +236,7 @@ class MusicTrackerDatabase:
             ("parse_confidence", "REAL NOT NULL DEFAULT 1.0"),
             ("needs_review", "INTEGER NOT NULL DEFAULT 0"),
             ("user_verified", "INTEGER NOT NULL DEFAULT 0"),
+            ("metadata_id", "INTEGER"),
         ):
             if col_name not in existing_cols:
                 await conn.execute(
@@ -185,6 +254,9 @@ class MusicTrackerDatabase:
         )
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_plays_needs_review ON plays(needs_review);"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_plays_metadata_id ON plays(metadata_id);"
         )
         await conn.execute(
             """
@@ -839,7 +911,7 @@ class MusicTrackerDatabase:
             f"""
             SELECT id, played_at, title, artist, album, duration_sec,
                    entity_id, source_app, is_manual, device_name, area_name,
-                   parse_confidence, needs_review
+                   parse_confidence, needs_review, metadata_id
             FROM plays
             {where_clause}
             ORDER BY played_at DESC, id DESC
@@ -850,6 +922,7 @@ class MusicTrackerDatabase:
             raw_rows = await cursor.fetchall()
 
         artists_by_play: dict[int, tuple[list[str], list[str]]] = {}
+        metadata_by_id: dict[int, TrackMetadata] = {}
         if raw_rows:
             play_ids = [int(row["id"]) for row in raw_rows]
             placeholders = ",".join("?" for _ in play_ids)
@@ -870,10 +943,17 @@ class MusicTrackerDatabase:
                     else:
                         prim.append(str(pa_row["artist"]))
 
+            metadata_ids = sorted(
+                {int(row["metadata_id"]) for row in raw_rows if row["metadata_id"] is not None}
+            )
+            if metadata_ids:
+                metadata_by_id = await self._async_get_metadata_by_ids(conn, metadata_ids)
+
         entries: list[PlayEntry] = []
         for row in raw_rows:
             pid = int(row["id"])
             prim_list, feat_list = artists_by_play.get(pid, ([], []))
+            mid = row["metadata_id"]
             entries.append(
                 PlayEntry(
                     id=pid,
@@ -893,6 +973,7 @@ class MusicTrackerDatabase:
                     featured=", ".join(feat_list) if feat_list else None,
                     parse_confidence=float(row["parse_confidence"]),
                     needs_review=bool(row["needs_review"]),
+                    metadata=metadata_by_id.get(int(mid)) if mid is not None else None,
                 )
             )
 
@@ -936,6 +1017,7 @@ class MusicTrackerDatabase:
             "parse_confidence = 1.0",
             "needs_review = 0",
             "user_verified = 1",
+            "metadata_id = NULL",
         ]
         params: list[Any] = [title, stored_artist, album, duration_sec, source_app]
 
@@ -1015,3 +1097,241 @@ class MusicTrackerDatabase:
         cursor = await conn.execute("DELETE FROM plays WHERE needs_review = 1")
         await conn.commit()
         return cursor.rowcount
+
+    async def _async_get_metadata_by_ids(
+        self, conn: aiosqlite.Connection, metadata_ids: list[int]
+    ) -> dict[int, TrackMetadata]:
+        """Batch-load TrackMetadata rows and their genres by IDs."""
+        if not metadata_ids:
+            return {}
+        placeholders = ",".join("?" for _ in metadata_ids)
+        genres_by_id: dict[int, list[str]] = {}
+        async with conn.execute(
+            f"""
+            SELECT metadata_id, genre
+            FROM track_genres
+            WHERE metadata_id IN ({placeholders})
+            ORDER BY vote_count DESC, genre ASC
+            """,
+            tuple(metadata_ids),
+        ) as g_cursor:
+            async for g_row in g_cursor:
+                genres_by_id.setdefault(int(g_row["metadata_id"]), []).append(
+                    str(g_row["genre"])
+                )
+
+        result: dict[int, TrackMetadata] = {}
+        async with conn.execute(
+            f"""
+            SELECT id, lookup_key, status, recording_mbid, release_mbid, artist_mbid,
+                   mb_title, mb_artist, mb_album, release_year, release_type,
+                   artist_country, artist_type, isrc, match_score, disambiguation,
+                   fetched_at
+            FROM track_metadata
+            WHERE id IN ({placeholders})
+            """,
+            tuple(metadata_ids),
+        ) as m_cursor:
+            async for row in m_cursor:
+                mid = int(row["id"])
+                result[mid] = TrackMetadata(
+                    id=mid,
+                    lookup_key=str(row["lookup_key"]),
+                    status=str(row["status"]),
+                    recording_mbid=row["recording_mbid"],
+                    release_mbid=row["release_mbid"],
+                    artist_mbid=row["artist_mbid"],
+                    mb_title=row["mb_title"],
+                    mb_artist=row["mb_artist"],
+                    mb_album=row["mb_album"],
+                    release_year=row["release_year"],
+                    release_type=row["release_type"],
+                    artist_country=row["artist_country"],
+                    artist_type=row["artist_type"],
+                    isrc=row["isrc"],
+                    match_score=row["match_score"],
+                    disambiguation=row["disambiguation"],
+                    genres=tuple(genres_by_id.get(mid, [])),
+                    fetched_at=str(row["fetched_at"]),
+                )
+        return result
+
+    async def async_get_track_metadata(
+        self, lookup_key: str
+    ) -> TrackMetadata | None:
+        """Fetch cached TrackMetadata by normalized lookup_key."""
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT id FROM track_metadata WHERE lookup_key = ?", (lookup_key,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        by_id = await self._async_get_metadata_by_ids(conn, [int(row["id"])])
+        return by_id.get(int(row["id"]))
+
+    async def async_upsert_track_metadata(
+        self,
+        *,
+        lookup_key: str,
+        status: str,
+        recording_mbid: str | None = None,
+        release_mbid: str | None = None,
+        artist_mbid: str | None = None,
+        mb_title: str | None = None,
+        mb_artist: str | None = None,
+        mb_album: str | None = None,
+        release_year: int | None = None,
+        release_type: str | None = None,
+        artist_country: str | None = None,
+        artist_type: str | None = None,
+        isrc: str | None = None,
+        match_score: int | None = None,
+        disambiguation: str | None = None,
+        genres: list[tuple[str, int]] | None = None,
+        fetched_at: datetime | None = None,
+    ) -> int:
+        """Insert or update cached MusicBrainz metadata and return its row ID."""
+        conn = self._require_conn()
+        ts = (fetched_at or datetime.now(UTC)).astimezone(UTC).isoformat()
+        await conn.execute(
+            """
+            INSERT INTO track_metadata (
+                lookup_key, status, recording_mbid, release_mbid, artist_mbid,
+                mb_title, mb_artist, mb_album, release_year, release_type,
+                artist_country, artist_type, isrc, match_score, disambiguation,
+                fetched_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(lookup_key) DO UPDATE SET
+                status = excluded.status,
+                recording_mbid = excluded.recording_mbid,
+                release_mbid = excluded.release_mbid,
+                artist_mbid = excluded.artist_mbid,
+                mb_title = excluded.mb_title,
+                mb_artist = excluded.mb_artist,
+                mb_album = excluded.mb_album,
+                release_year = excluded.release_year,
+                release_type = excluded.release_type,
+                artist_country = excluded.artist_country,
+                artist_type = excluded.artist_type,
+                isrc = excluded.isrc,
+                match_score = excluded.match_score,
+                disambiguation = excluded.disambiguation,
+                fetched_at = excluded.fetched_at
+            """,
+            (
+                lookup_key,
+                status,
+                recording_mbid,
+                release_mbid,
+                artist_mbid,
+                mb_title,
+                mb_artist,
+                mb_album,
+                release_year,
+                release_type,
+                artist_country,
+                artist_type,
+                isrc,
+                match_score,
+                disambiguation,
+                ts,
+            ),
+        )
+        async with conn.execute(
+            "SELECT id FROM track_metadata WHERE lookup_key = ?", (lookup_key,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        metadata_id = int(row["id"]) if row is not None else 0
+        if metadata_id:
+            await conn.execute(
+                "DELETE FROM track_genres WHERE metadata_id = ?", (metadata_id,)
+            )
+            if genres:
+                await conn.executemany(
+                    "INSERT OR REPLACE INTO track_genres (metadata_id, genre, vote_count) VALUES (?, ?, ?)",
+                    [(metadata_id, g, int(v)) for g, v in genres if g],
+                )
+        await conn.commit()
+        return metadata_id
+
+    async def async_link_play_metadata(
+        self, play_id: int, metadata_id: int
+    ) -> None:
+        """Link a single play entry to a track_metadata row."""
+        conn = self._require_conn()
+        await conn.execute(
+            "UPDATE plays SET metadata_id = ? WHERE id = ?",
+            (metadata_id, play_id),
+        )
+        await conn.commit()
+
+    async def async_link_matching_plays_metadata(
+        self,
+        *,
+        artist: str | None,
+        title: str,
+        metadata_id: int,
+    ) -> int:
+        """Link all unlinked plays with matching normalized (artist, title) to metadata_id."""
+        conn = self._require_conn()
+        norm_title = title.strip().lower()
+        norm_artist = (artist or "").strip().lower()
+        cursor = await conn.execute(
+            """
+            UPDATE plays
+            SET metadata_id = ?
+            WHERE metadata_id IS NULL
+              AND LOWER(TRIM(title)) = ?
+              AND LOWER(TRIM(COALESCE(artist, ''))) = ?
+            """,
+            (metadata_id, norm_title, norm_artist),
+        )
+        await conn.commit()
+        return cursor.rowcount
+
+    async def async_get_plays_needing_metadata(
+        self,
+        *,
+        limit: int = 50,
+        include_errors: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Return unique tracks from plays that have no MusicBrainz metadata yet."""
+        conn = self._require_conn()
+        if include_errors:
+            condition = "(p.metadata_id IS NULL OR tm.status = 'error')"
+        else:
+            condition = "p.metadata_id IS NULL"
+
+        async with conn.execute(
+            f"""
+            SELECT
+                MAX(p.id) AS play_id,
+                p.title AS title,
+                p.artist AS artist,
+                MAX(p.album) AS album,
+                MAX(p.duration_sec) AS duration_sec,
+                MAX(p.played_at) AS latest_played_at
+            FROM plays p
+            LEFT JOIN track_metadata tm ON tm.id = p.metadata_id
+            WHERE {condition}
+              AND TRIM(p.title) != ''
+            GROUP BY LOWER(TRIM(COALESCE(p.artist, ''))), LOWER(TRIM(p.title))
+            ORDER BY latest_played_at DESC, play_id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ) as cursor:
+            rows = await cursor.fetchall()
+
+        return [
+            {
+                "play_id": int(row["play_id"]),
+                "title": str(row["title"]),
+                "artist": row["artist"],
+                "album": row["album"],
+                "duration_sec": row["duration_sec"],
+            }
+            for row in rows
+        ]

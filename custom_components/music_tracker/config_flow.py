@@ -22,21 +22,30 @@ from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 
 from .const import (
     CONF_DEDUP_COOLDOWN_SECONDS,
+    CONF_ENABLE_MUSICBRAINZ,
     CONF_ENTITIES,
     CONF_IGNORED_ARTISTS,
     CONF_IGNORED_SOURCES,
     CONF_MIN_PLAY_SECONDS,
+    CONF_MUSICBRAINZ_CONTACT,
+    CONF_MUSICBRAINZ_MIN_SCORE,
     CONF_ONLY_MUSIC,
     CONF_REQUIRE_ARTIST,
     CONF_STRICT_CONTENT_TYPE,
     DEFAULT_DEDUP_COOLDOWN_SECONDS,
+    DEFAULT_ENABLE_MUSICBRAINZ,
     DEFAULT_IGNORED_ARTISTS,
     DEFAULT_IGNORED_SOURCES,
     DEFAULT_MIN_PLAY_SECONDS,
+    DEFAULT_MUSICBRAINZ_CONTACT,
+    DEFAULT_MUSICBRAINZ_MIN_SCORE,
     DEFAULT_ONLY_MUSIC,
     DEFAULT_REQUIRE_ARTIST,
     DEFAULT_STRICT_CONTENT_TYPE,
@@ -120,6 +129,31 @@ def _build_schema(defaults: dict[str, Any]) -> vol.Schema:
                     mode=SelectSelectorMode.DROPDOWN,
                 )
             ),
+            vol.Optional(
+                CONF_ENABLE_MUSICBRAINZ,
+                default=defaults.get(
+                    CONF_ENABLE_MUSICBRAINZ, DEFAULT_ENABLE_MUSICBRAINZ
+                ),
+            ): BooleanSelector(),
+            vol.Optional(
+                CONF_MUSICBRAINZ_CONTACT,
+                default=defaults.get(
+                    CONF_MUSICBRAINZ_CONTACT, DEFAULT_MUSICBRAINZ_CONTACT
+                ),
+            ): TextSelector(TextSelectorConfig(type=TextSelectorType.TEXT)),
+            vol.Optional(
+                CONF_MUSICBRAINZ_MIN_SCORE,
+                default=defaults.get(
+                    CONF_MUSICBRAINZ_MIN_SCORE, DEFAULT_MUSICBRAINZ_MIN_SCORE
+                ),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=50,
+                    max=100,
+                    step=1,
+                    mode=NumberSelectorMode.BOX,
+                )
+            ),
         }
     )
 
@@ -153,6 +187,17 @@ def _normalize_input(user_input: dict[str, Any]) -> dict[str, Any]:
             for item in user_input.get(CONF_IGNORED_ARTISTS, [])
             if str(item).strip()
         ],
+        CONF_ENABLE_MUSICBRAINZ: bool(
+            user_input.get(CONF_ENABLE_MUSICBRAINZ, DEFAULT_ENABLE_MUSICBRAINZ)
+        ),
+        CONF_MUSICBRAINZ_CONTACT: str(
+            user_input.get(CONF_MUSICBRAINZ_CONTACT, DEFAULT_MUSICBRAINZ_CONTACT) or ""
+        ).strip(),
+        CONF_MUSICBRAINZ_MIN_SCORE: int(
+            user_input.get(
+                CONF_MUSICBRAINZ_MIN_SCORE, DEFAULT_MUSICBRAINZ_MIN_SCORE
+            )
+        ),
     }
 
 

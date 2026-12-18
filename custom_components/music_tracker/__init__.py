@@ -30,6 +30,7 @@ from homeassistant.helpers import (
 from homeassistant.helpers import (
     entity_registry as er,
 )
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import (
     EventStateChangedData,
     async_track_state_change_event,
@@ -48,23 +49,30 @@ from .const import (
     ATTR_SOURCE_NAME,
     ATTR_TITLE,
     CONF_DEDUP_COOLDOWN_SECONDS,
+    CONF_ENABLE_MUSICBRAINZ,
     CONF_ENTITIES,
     CONF_IGNORED_ARTISTS,
     CONF_IGNORED_SOURCES,
     CONF_MIN_PLAY_SECONDS,
+    CONF_MUSICBRAINZ_CONTACT,
+    CONF_MUSICBRAINZ_MIN_SCORE,
     CONF_ONLY_MUSIC,
     CONF_REQUIRE_ARTIST,
     CONF_STRICT_CONTENT_TYPE,
     DB_FILENAME,
     DEFAULT_DEDUP_COOLDOWN_SECONDS,
+    DEFAULT_ENABLE_MUSICBRAINZ,
     DEFAULT_MANUAL_SOURCE,
     DEFAULT_MIN_PLAY_SECONDS,
+    DEFAULT_MUSICBRAINZ_CONTACT,
+    DEFAULT_MUSICBRAINZ_MIN_SCORE,
     DEFAULT_ONLY_MUSIC,
     DEFAULT_REQUIRE_ARTIST,
     DEFAULT_STATISTICS_LIMIT,
     DEFAULT_STRICT_CONTENT_TYPE,
     DOMAIN,
     FRONTEND_URL_PATH,
+    SERVICE_BACKFILL_MUSICBRAINZ,
     SERVICE_DELETE_PLAY,
     SERVICE_GET_STATISTICS,
     SERVICE_LOG_PLAY,
@@ -78,6 +86,7 @@ from .coordinator import (
     MusicTrackerRuntimeData,
 )
 from .database import MusicTrackerDatabase
+from .musicbrainz import MusicBrainzClient, MusicBrainzEnricher, build_user_agent
 from .normalizer import NormalizedPlayback, normalize_state
 from .tracker import MusicTracker, TrackerConfig
 from .websocket import async_register_websocket_commands
@@ -113,6 +122,14 @@ LOG_PLAY_SCHEMA = vol.Schema(
     }
 )
 
+BACKFILL_MUSICBRAINZ_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_LIMIT, default=50): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=500)
+        ),
+    }
+)
+
 UPDATE_PLAY_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_PLAY_ID): vol.All(vol.Coerce(int), vol.Range(min=1)),
@@ -125,6 +142,14 @@ UPDATE_PLAY_SCHEMA = vol.Schema(
         ),
         vol.Optional(ATTR_SOURCE_NAME): vol.Any(cv.string, None),
         vol.Optional(ATTR_PLAYED_AT): vol.Any(datetime, cv.string, None),
+    }
+)
+
+BACKFILL_MUSICBRAINZ_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_LIMIT, default=50): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=500)
+        ),
     }
 )
 
@@ -271,7 +296,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         )
 
         try:
-            await runtime.database.async_record_play(
+            play_id = await runtime.database.async_record_play(
                 played_at=played_at,
                 title=title,
                 artist=artist or None,
@@ -282,6 +307,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 is_manual=True,
                 device_name=source_name,
             )
+            if runtime.enricher is not None:
+                await runtime.enricher.async_enqueue_play(
+                    play_id=play_id,
+                    title=title,
+                    artist=artist or None,
+                    album=album or None,
+                    duration_sec=duration_sec,
+                )
             await runtime.coordinator.async_request_refresh()
         except Exception as err:
             raise HomeAssistantError(
@@ -367,6 +400,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
         await runtime.coordinator.async_refresh()
 
+    async def _handle_backfill_musicbrainz(call: ServiceCall) -> ServiceResponse:
+        runtime = _get_loaded_runtime(hass)
+        limit = int(call.data.get(ATTR_LIMIT, 50))
+        if runtime.enricher is None or not runtime.enricher.enabled:
+            return {"queued": 0, "enabled": False}
+        queued = await runtime.enricher.async_backfill(limit=limit)
+        return {"queued": queued, "enabled": True}
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_GET_STATISTICS,
@@ -394,6 +435,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         _handle_delete_play,
         schema=DELETE_PLAY_SCHEMA,
         supports_response=SupportsResponse.NONE,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_BACKFILL_MUSICBRAINZ,
+        _handle_backfill_musicbrainz,
+        schema=BACKFILL_MUSICBRAINZ_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
     )
     return True
 
@@ -445,13 +493,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: MusicTrackerConfigEntry)
         ) from err
 
     coordinator = MusicTrackerCoordinator(hass, entry, database)
+    merged = _merged_config(entry)
+    mb_enabled = bool(merged.get(CONF_ENABLE_MUSICBRAINZ, DEFAULT_ENABLE_MUSICBRAINZ))
+    mb_contact = str(merged.get(CONF_MUSICBRAINZ_CONTACT, DEFAULT_MUSICBRAINZ_CONTACT) or "")
+    mb_min_score = int(merged.get(CONF_MUSICBRAINZ_MIN_SCORE, DEFAULT_MUSICBRAINZ_MIN_SCORE))
+    mb_client = MusicBrainzClient(
+        async_get_clientsession(hass),
+        user_agent=build_user_agent(mb_contact),
+    )
+    enricher = MusicBrainzEnricher(
+        database=database,
+        client=mb_client,
+        enabled=mb_enabled,
+        min_score=mb_min_score,
+    )
 
     async def _on_scrobble(playback: NormalizedPlayback, played_at: datetime) -> None:
         if not playback.title:
             return
         target_entity = playback.active_child_entity_id or playback.entity_id
         device_name, area_name = _resolve_device_and_area(hass, target_entity)
-        await database.async_record_play(
+        play_id = await database.async_record_play(
             played_at=played_at,
             title=playback.title,
             artist=playback.artist,
@@ -464,6 +526,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: MusicTrackerConfigEntry)
             area_name=area_name,
             content_id=playback.content_id,
             parse_confidence=playback.parse_confidence,
+        )
+        await enricher.async_enqueue_play(
+            play_id=play_id,
+            title=playback.title,
+            artist=playback.artist,
+            album=playback.album,
+            duration_sec=playback.duration_sec,
         )
         await coordinator.async_request_refresh()
 
@@ -498,6 +567,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MusicTrackerConfigEntry)
         database=database,
         tracker=tracker,
         coordinator=coordinator,
+        enricher=enricher,
     )
 
     try:
@@ -542,5 +612,7 @@ async def async_unload_entry(
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     entry.runtime_data.tracker.stop()
+    if entry.runtime_data.enricher is not None:
+        await entry.runtime_data.enricher.stop()
     await entry.runtime_data.database.async_close()
     return unload_ok

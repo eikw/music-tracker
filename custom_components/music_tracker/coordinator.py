@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .database import LastPlayedTrack, MusicTrackerDatabase, PeriodStatistics
+    from .musicbrainz import MusicBrainzEnricher
     from .tracker import MusicTracker
 
 _LOGGER = logging.getLogger(__name__)
@@ -42,6 +43,7 @@ class MusicTrackerRuntimeData:
     database: MusicTrackerDatabase
     tracker: MusicTracker
     coordinator: MusicTrackerCoordinator
+    enricher: MusicBrainzEnricher | None = None
 
 
 type MusicTrackerConfigEntry = ConfigEntry[MusicTrackerRuntimeData]

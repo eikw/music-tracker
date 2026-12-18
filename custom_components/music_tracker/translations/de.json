@@ -12,7 +12,10 @@
           "strict_content_type": "Strikter Musik-Filter (media_content_type = music erzwingen)",
           "require_artist": "Künstler erforderlich",
           "ignored_sources": "Ignorierte Apps / Quellen",
-          "ignored_artists": "Ignorierte Interpreten / Kanäle"
+          "ignored_artists": "Ignorierte Interpreten / Kanäle",
+          "enable_musicbrainz": "MusicBrainz-Metadatenanreicherung aktivieren",
+          "musicbrainz_contact": "MusicBrainz User-Agent Kontakt (E-Mail oder URL)",
+          "musicbrainz_min_score": "Minimaler MusicBrainz-Match-Score (50–100)"
         }
       },
       "reconfigure": {
@@ -26,7 +29,10 @@
           "strict_content_type": "Strikter Musik-Filter (media_content_type = music erzwingen)",
           "require_artist": "Künstler erforderlich",
           "ignored_sources": "Ignorierte Apps / Quellen",
-          "ignored_artists": "Ignorierte Interpreten / Kanäle"
+          "ignored_artists": "Ignorierte Interpreten / Kanäle",
+          "enable_musicbrainz": "MusicBrainz-Metadatenanreicherung aktivieren",
+          "musicbrainz_contact": "MusicBrainz User-Agent Kontakt (E-Mail oder URL)",
+          "musicbrainz_min_score": "Minimaler MusicBrainz-Match-Score (50–100)"
         }
       }
     },
@@ -52,7 +58,10 @@
           "strict_content_type": "Strikter Musik-Filter (media_content_type = music erzwingen)",
           "require_artist": "Künstler erforderlich",
           "ignored_sources": "Ignorierte Apps / Quellen",
-          "ignored_artists": "Ignorierte Interpreten / Kanäle"
+          "ignored_artists": "Ignorierte Interpreten / Kanäle",
+          "enable_musicbrainz": "MusicBrainz-Metadatenanreicherung aktivieren",
+          "musicbrainz_contact": "MusicBrainz User-Agent Kontakt (E-Mail oder URL)",
+          "musicbrainz_min_score": "Minimaler MusicBrainz-Match-Score (50–100)"
         }
       }
     },
@@ -172,6 +181,16 @@
         "play_id": {
           "name": "Eintrags-ID",
           "description": "Datenbank-ID des zu löschenden Eintrags."
+        }
+      }
+    },
+    "backfill_musicbrainz": {
+      "name": "MusicBrainz-Metadaten nachladen (Backfill)",
+      "description": "Reiht bestehende Log-Einträge ohne MusicBrainz-Metadaten in die Anreicherungs-Warteschlange ein.",
+      "fields": {
+        "limit": {
+          "name": "Limit",
+          "description": "Maximale Anzahl eindeutiger Songs für den Backfill."
         }
       }
     }

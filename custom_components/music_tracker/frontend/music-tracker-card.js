@@ -1210,6 +1210,7 @@ class MusicTrackerLogCard extends HTMLElement {
     this._search = "";
     this._onlyReview = false;
     this._reviewCount = 0;
+    this._musicbrainzEnabled = false;
     this._searchTimer = null;
     this._editingId = null;
     this._confirmDeleteId = null;
@@ -1321,6 +1322,7 @@ class MusicTrackerLogCard extends HTMLElement {
       this._plays = res?.plays || [];
       this._total = Number(res?.total || 0);
       this._reviewCount = Number(res?.review_count ?? 0);
+      this._musicbrainzEnabled = Boolean(res?.musicbrainz_enabled);
       this._updateFilterButton();
       this._renderList();
     } catch (err) {
@@ -1456,6 +1458,29 @@ class MusicTrackerLogCard extends HTMLElement {
       this._setStatus(`${Number(res?.count ?? 0)} Einträge als ${format.toUpperCase()} exportiert.`);
     } catch (err) {
       this._setStatus(err?.message || "Fehler beim Export.", true);
+    } finally {
+      this._busy = false;
+    }
+  }
+
+  async _backfillMusicBrainz() {
+    if (!this._hass || this._busy) return;
+    this._busy = true;
+    try {
+      const res = await this._hass.callWS({
+        type: "music_tracker/backfill_musicbrainz",
+        limit: 50,
+      });
+      const queued = Number(res?.queued ?? 0);
+      if (queued > 0) {
+        this._setStatus(`${queued} Songs für MusicBrainz-Abgleich eingereiht.`);
+        window.setTimeout(() => this._fetchPlays(), 2500);
+      } else {
+        this._setStatus("Alle vorhandenen Songs sind bereits abgeglichen.");
+        await this._fetchPlays();
+      }
+    } catch (err) {
+      this._setStatus(err?.message || "Fehler beim MusicBrainz-Backfill.", true);
     } finally {
       this._busy = false;
     }
@@ -1763,6 +1788,58 @@ class MusicTrackerLogCard extends HTMLElement {
       metaLine.textContent = metaParts.join(" · ");
       info.appendChild(metaLine);
 
+      const mb = entry.musicbrainz;
+      if (mb && mb.status === "matched") {
+        const mbRow = document.createElement("div");
+        mbRow.className = "log-mb-row";
+        const addChip = (text, extraClass = "") => {
+          const chip = document.createElement("span");
+          chip.className = extraClass ? `mb-chip ${extraClass}` : "mb-chip";
+          chip.textContent = text;
+          mbRow.appendChild(chip);
+        };
+        if (mb.release_year || mb.release_type) {
+          const relParts = [];
+          if (mb.release_year) relParts.push(String(mb.release_year));
+          if (mb.release_type) relParts.push(mb.release_type);
+          addChip(relParts.join(" · "));
+        }
+        if (mb.artist_country || mb.artist_type) {
+          const artParts = [];
+          if (mb.artist_country) artParts.push(mb.artist_country);
+          if (mb.artist_type) artParts.push(mb.artist_type);
+          addChip(artParts.join(" · "));
+        }
+        if (Array.isArray(mb.genres) && mb.genres.length > 0) {
+          for (const g of mb.genres.slice(0, 3)) {
+            addChip(g, "mb-genre");
+          }
+        }
+        if (mb.recording_mbid) {
+          const link = document.createElement("a");
+          link.className = "mb-chip mb-chip-link";
+          link.href = `https://musicbrainz.org/recording/${encodeURIComponent(mb.recording_mbid)}`;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = mb.match_score ? `MB (${mb.match_score}%)` : "MB";
+          link.title = mb.mb_album
+            ? `MusicBrainz: ${mb.mb_artist || ""} – ${mb.mb_title || ""} (${mb.mb_album})`
+            : "Auf MusicBrainz öffnen";
+          mbRow.appendChild(link);
+        }
+        if (mbRow.childElementCount > 0) {
+          info.appendChild(mbRow);
+        }
+      } else if (mb && mb.status === "ambiguous") {
+        const mbRow = document.createElement("div");
+        mbRow.className = "log-mb-row";
+        const chip = document.createElement("span");
+        chip.className = "mb-chip mb-muted";
+        chip.textContent = "MB: uneindeutig";
+        mbRow.appendChild(chip);
+        info.appendChild(mbRow);
+      }
+
       const btns = document.createElement("div");
       btns.className = "log-actions";
 
@@ -1858,6 +1935,15 @@ class MusicTrackerLogCard extends HTMLElement {
 
     const exportWrap = document.createElement("div");
     exportWrap.className = "export-actions";
+    if (this._musicbrainzEnabled) {
+      const mbBtn = document.createElement("button");
+      mbBtn.type = "button";
+      mbBtn.className = "btn";
+      mbBtn.textContent = "MB Backfill";
+      mbBtn.title = "Fehlende MusicBrainz-Metadaten für bestehende Einträge nachladen";
+      mbBtn.addEventListener("click", () => this._backfillMusicBrainz());
+      exportWrap.appendChild(mbBtn);
+    }
     const csvBtn = document.createElement("button");
     csvBtn.type = "button";
     csvBtn.className = "btn";
@@ -2006,6 +2092,32 @@ class MusicTrackerLogCard extends HTMLElement {
           font-size: 0.78rem;
           color: var(--secondary-text-color);
           word-break: break-word;
+        }
+        .log-mb-row {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 5px;
+          margin-top: 5px;
+        }
+        .mb-chip {
+          display: inline-flex;
+          align-items: center;
+          padding: 1px 7px;
+          border-radius: 999px;
+          font-size: 0.72rem;
+          background: rgba(127, 127, 127, 0.14);
+          color: var(--primary-text-color);
+          text-decoration: none;
+        }
+        .mb-chip.mb-genre {
+          background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.14);
+          color: var(--primary-color);
+        }
+        .mb-chip.mb-muted {
+          color: var(--secondary-text-color);
+        }
+        .mb-chip-link:hover {
+          text-decoration: underline;
         }
         .log-actions {
           display: flex;

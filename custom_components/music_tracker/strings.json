@@ -12,7 +12,10 @@
           "strict_content_type": "Strict music filter (require media_content_type = music)",
           "require_artist": "Require artist metadata",
           "ignored_sources": "Ignored apps / sources",
-          "ignored_artists": "Ignored artists / channels"
+          "ignored_artists": "Ignored artists / channels",
+          "enable_musicbrainz": "Enable MusicBrainz metadata enrichment",
+          "musicbrainz_contact": "MusicBrainz User-Agent contact (email or URL)",
+          "musicbrainz_min_score": "Minimum MusicBrainz match score (50–100)"
         }
       },
       "reconfigure": {
@@ -26,7 +29,10 @@
           "strict_content_type": "Strict music filter (require media_content_type = music)",
           "require_artist": "Require artist metadata",
           "ignored_sources": "Ignored apps / sources",
-          "ignored_artists": "Ignored artists / channels"
+          "ignored_artists": "Ignored artists / channels",
+          "enable_musicbrainz": "Enable MusicBrainz metadata enrichment",
+          "musicbrainz_contact": "MusicBrainz User-Agent contact (email or URL)",
+          "musicbrainz_min_score": "Minimum MusicBrainz match score (50–100)"
         }
       }
     },
@@ -52,7 +58,10 @@
           "strict_content_type": "Strict music filter (require media_content_type = music)",
           "require_artist": "Require artist metadata",
           "ignored_sources": "Ignored apps / sources",
-          "ignored_artists": "Ignored artists / channels"
+          "ignored_artists": "Ignored artists / channels",
+          "enable_musicbrainz": "Enable MusicBrainz metadata enrichment",
+          "musicbrainz_contact": "MusicBrainz User-Agent contact (email or URL)",
+          "musicbrainz_min_score": "Minimum MusicBrainz match score (50–100)"
         }
       }
     },
@@ -172,6 +181,16 @@
         "play_id": {
           "name": "Entry ID",
           "description": "Database ID of the entry to delete."
+        }
+      }
+    },
+    "backfill_musicbrainz": {
+      "name": "Backfill MusicBrainz metadata",
+      "description": "Queue existing log entries without MusicBrainz metadata for enrichment.",
+      "fields": {
+        "limit": {
+          "name": "Limit",
+          "description": "Maximum number of unique tracks to queue."
         }
       }
     }

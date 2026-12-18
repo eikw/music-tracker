@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "music_tracker"
 NAME: Final = "Music Tracker"
-VERSION: Final = "0.5.2"
+VERSION: Final = "0.6.0"
 
 DB_FILENAME: Final = "music_tracker.db"
 
@@ -19,6 +19,9 @@ CONF_STRICT_CONTENT_TYPE: Final = "strict_content_type"
 CONF_REQUIRE_ARTIST: Final = "require_artist"
 CONF_IGNORED_SOURCES: Final = "ignored_sources"
 CONF_IGNORED_ARTISTS: Final = "ignored_artists"
+CONF_ENABLE_MUSICBRAINZ: Final = "enable_musicbrainz"
+CONF_MUSICBRAINZ_CONTACT: Final = "musicbrainz_contact"
+CONF_MUSICBRAINZ_MIN_SCORE: Final = "musicbrainz_min_score"
 
 # Defaults
 DEFAULT_MIN_PLAY_SECONDS: Final = 30
@@ -28,6 +31,9 @@ DEFAULT_STRICT_CONTENT_TYPE: Final = False
 DEFAULT_REQUIRE_ARTIST: Final = True
 DEFAULT_IGNORED_SOURCES: Final[list[str]] = []
 DEFAULT_IGNORED_ARTISTS: Final[list[str]] = []
+DEFAULT_ENABLE_MUSICBRAINZ: Final = False
+DEFAULT_MUSICBRAINZ_CONTACT: Final = ""
+DEFAULT_MUSICBRAINZ_MIN_SCORE: Final = 85
 
 # Short-track & session constants
 SHORT_TRACK_RATIO: Final = 0.5
@@ -74,6 +80,7 @@ SERVICE_GET_STATISTICS: Final = "get_statistics"
 SERVICE_LOG_PLAY: Final = "log_play"
 SERVICE_UPDATE_PLAY: Final = "update_play"
 SERVICE_DELETE_PLAY: Final = "delete_play"
+SERVICE_BACKFILL_MUSICBRAINZ: Final = "backfill_musicbrainz"
 
 ATTR_PERIOD: Final = "period"
 ATTR_LIMIT: Final = "limit"
